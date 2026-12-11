@@ -772,13 +772,16 @@ def ta_sama_tresc(dokument: Any, plik: Path) -> bool:
 
 # Po tym poznajemy PDF zrobiony wprost z pliku Worda: Word i LibreOffice (Plik → Zapisz
 # jako → PDF) wpisują się w metadane PDF-a jako producent albo twórca („Microsoft® Word
-# dla Microsoft 365”, „Microsoft® Office Word 2007”, „LibreOffice 24.2”), a dodatek
-# Acrobata we wstążce Worda jako twórca („Acrobat PDFMaker 23 for Word”).
+# 2021” — sprawdzone na Windowsie, „Microsoft® Word dla Microsoft 365”, „Microsoft®
+# Office Word 2007”, „LibreOffice 24.2”), a dodatek Acrobata we wstążce Worda jako
+# twórca („Acrobat PDFMaker 23 for Word”).
 EDYTORY_PDF = (("microsoft", "word"), ("pdfmaker", "word"), ("libreoffice",), ("openoffice",))
 
 # Wydruk z Worda do PDF-a („Microsoft Print to PDF”, drukarka PDF24 albo Adobe PDF) nie ma
 # twórcy, a o Wordzie mówi w nim tylko tytuł zadania wydruku: „Microsoft Word -
-# oswiadczenie_PINB.docx”. Po tym tytule go poznajemy — po samym tytule. Drukarka wpisuje
+# oswiadczenie_PINB” (sprawdzone na Windowsie z Wordem 2021; przy rozszerzeniach
+# widocznych w Eksploratorze dochodzi pewnie „.docx” — przedrostek obejmuje oba). Po tym
+# tytule go poznajemy — po samym tytule. Drukarka wpisuje
 # się jako producent, ale ani ona nie wystarcza (tą drukarką drukuje się też
 # z przeglądarki, Excela, aplikacji do skanów), ani nie jest potrzebna: czytnik, w którym
 # brat podpisuje potem PDF, może przy zapisie wpisać jako producenta siebie, a tytuł

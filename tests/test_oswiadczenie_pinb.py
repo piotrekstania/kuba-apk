@@ -1073,12 +1073,14 @@ def test_pdf_pisma_nie_starzeje_sie_od_samej_daty_dokumentu(pinb):
 # Metadane PDF-a zrobionego z pisma poza programem, różnymi drogami: Plik → Zapisz jako →
 # PDF w Wordzie i w LibreOffisie, drukarka „Microsoft Print to PDF” (nazwę Worda niesie
 # tylko tytuł zadania wydruku) i „Utwórz PDF” z karty Acrobat we wstążce Worda (dodatek
-# PDFMaker). Trzy drogi z Worda trzeba potwierdzić na Windowsie (przed_wydaniem.md).
+# PDFMaker). Wydruk ma kształt sprawdzony na Windowsie z Wordem 2021 (11.12.2026): tytuł
+# bez „.docx”, bo Eksplorator domyślnie ukrywa rozszerzenia. PDFMakera i podpisu
+# w czytniku nie było tam na czym sprawdzić (przed_wydaniem.md).
 EKSPORTY = {
     "word": {"/Producer": EDYTORY[0][0], "/Creator": EDYTORY[0][1]},
     "libreoffice": {"/Producer": EDYTORY[1][0], "/Creator": EDYTORY[1][1]},
     "print_to_pdf": {"/Producer": "Microsoft: Print To PDF",
-                     "/Title": "Microsoft Word - oswiadczenie_PINB.docx"},
+                     "/Title": "Microsoft Word - oswiadczenie_PINB"},
     "pdfmaker": {"/Producer": "Adobe PDF Library 23.1.175",
                  "/Creator": "Acrobat PDFMaker 23 for Word"},
 }
