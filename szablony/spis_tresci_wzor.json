@@ -59,6 +59,10 @@
       "typ": "select",
       "grupa": "Robota",
       "szerokosc": "pelna",
+      "podpowiedz": "Geodezyjna inwentaryzacja powykonawcza włącza kartę „Oświadczenie do PINB” na dole formularza.",
+      "dokumenty": {
+        "Geodezyjna inwentaryzacja powykonawcza obiektów budowlanych": "oswiadczenie_PINB_wzor"
+      },
       "opcje": [
         "Sporządzenie mapy do celów projektowych",
         "Geodezyjna inwentaryzacja powykonawcza obiektów budowlanych",
@@ -85,6 +89,25 @@
       "grupa": "Położenie",
       "szerokosc": "polowa",
       "podpowiedz": "np. 123/4 albo kilka po przecinku: 123/4, 123/5, 124"
+    },
+    {
+      "klucz": "ulica",
+      "etykieta": "Ulica",
+      "grupa": "Położenie",
+      "szerokosc": "polowa",
+      "podpowiedz": "Adres budynku — wchodzi do oświadczenia do PINB."
+    },
+    {
+      "klucz": "nr_budynku",
+      "etykieta": "Nr budynku",
+      "grupa": "Położenie",
+      "szerokosc": "trzecia"
+    },
+    {
+      "klucz": "nr_lokalu",
+      "etykieta": "Nr lokalu",
+      "grupa": "Położenie",
+      "szerokosc": "trzecia"
     },
     {
       "klucz": "spis_tresci",
@@ -449,6 +472,69 @@
       "typ": "dokumenty",
       "grupa": "Inne dokumenty",
       "podpowiedz": "Powstaną w tym samym katalogu operatu, z tymi samymi danymi."
+    },
+    {
+      "klucz": "pinb_data",
+      "etykieta": "Data zgłoszenia do PINB",
+      "typ": "date",
+      "grupa": "Oświadczenie do PINB",
+      "szerokosc": "polowa",
+      "domyslnie": "dzisiaj",
+      "aktywne_gdy": "rodzaj_pracy:Geodezyjna inwentaryzacja powykonawcza obiektów budowlanych",
+      "podpowiedz": "Stoi w prawym górnym rogu pisma: „Pszczyna, …”."
+    },
+    {
+      "klucz": "pinb_adresat",
+      "etykieta": "Adresat — powiatowy inspektorat nadzoru budowlanego",
+      "typ": "textarea",
+      "wiersze": 5,
+      "grupa": "Oświadczenie do PINB",
+      "biblioteka": "pinb",
+      "aktywne_gdy": "rodzaj_pracy:Geodezyjna inwentaryzacja powykonawcza obiektów budowlanych",
+      "podpowiedz": "Inspektorat właściwy dla powiatu z „Położenia” wstawia się sam; inny wybierzesz z listy. Do pisma wchodzi to, co stoi w polu — linijka po linijce, więc adres możesz poprawić."
+    },
+    {
+      "klucz": "pinb_zamierzenie",
+      "etykieta": "Rodzaj zamierzenia budowlanego, obiektu lub zespołu obiektów",
+      "typ": "textarea",
+      "wiersze": 2,
+      "grupa": "Oświadczenie do PINB",
+      "domyslnie": "Budynek mieszkalny jednorodzinny",
+      "biblioteka": "zamierzenia",
+      "aktywne_gdy": "rodzaj_pracy:Geodezyjna inwentaryzacja powykonawcza obiektów budowlanych",
+      "podpowiedz": "Wpisz albo wstaw gotowy rodzaj z listy — swoje gotowe rodzaje dokładasz w Ustawieniach."
+    },
+    {
+      "klucz": "pinb_sygnatura",
+      "etykieta": "Sygnatura decyzji o pozwoleniu na budowę / sygnatura zgłoszenia",
+      "grupa": "Oświadczenie do PINB",
+      "aktywne_gdy": "rodzaj_pracy:Geodezyjna inwentaryzacja powykonawcza obiektów budowlanych"
+    },
+    {
+      "klucz": "pinb_data_wydania",
+      "etykieta": "Data wydania",
+      "typ": "date",
+      "grupa": "Oświadczenie do PINB",
+      "szerokosc": "polowa",
+      "aktywne_gdy": "rodzaj_pracy:Geodezyjna inwentaryzacja powykonawcza obiektów budowlanych"
+    },
+    {
+      "klucz": "pinb_wydana_przez",
+      "etykieta": "Wydana przez",
+      "grupa": "Oświadczenie do PINB",
+      "szerokosc": "polowa",
+      "aktywne_gdy": "rodzaj_pracy:Geodezyjna inwentaryzacja powykonawcza obiektów budowlanych",
+      "podpowiedz": "np. Starosta Pszczyński, Prezydent Miasta Tychy"
+    },
+    {
+      "klucz": "pinb_zgodnosc",
+      "etykieta": "Obiekt budowlany jest usytuowany … z projektem zagospodarowania działki lub terenu",
+      "typ": "radio",
+      "opcje": ["zgodnie", "niezgodnie"],
+      "domyslnie": "zgodnie",
+      "grupa": "Oświadczenie do PINB",
+      "aktywne_gdy": "rodzaj_pracy:Geodezyjna inwentaryzacja powykonawcza obiektów budowlanych",
+      "podpowiedz": "W piśmie niewybrana możliwość zostanie skreślona."
     }
   ]
 }

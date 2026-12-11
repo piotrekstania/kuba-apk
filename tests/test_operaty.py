@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import json
 import sys
+import threading
+from pathlib import Path
 
 import pytest
 
@@ -205,6 +207,148 @@ def test_poprawienie_operatu_nie_kasuje_ukladu(srodowisko):
     assert [p.name for p, _ in operaty.pliki_ulozone(katalog)] == [
         "mapa.pdf", "spis_tresci.docx"]
     assert operaty.uklad(katalog)["obroty"] == {"mapa.pdf": 270}
+
+
+# Zapisy „Złóż PDF” (pierwsze w parze) i zapisy z „Zapisz” albo opisu operatu (drugie),
+# z tym, co każdy zostawia w `operat.json`.
+SKLADANIE = {
+    "uklad": (lambda k: operaty.zapisz_uklad(k, ["mapa.pdf"], {"mapa.pdf": 90}),
+              lambda d: d["uklad"]["obroty"] == {"mapa.pdf": 90}),
+    "osobny_pdf": (lambda k: operaty.zapamietaj_osobny(k, "oswiadczenie_PINB.pdf", "abc",
+                                                       "odc"),
+                   lambda d: d[operaty.OSOBNE_PDF] == {
+                       "oswiadczenie_PINB.pdf": {"skrot": "abc", "odcisk": "odc"}}),
+}
+ZAPISZ = {
+    "zaloz": (lambda k: operaty.zaloz("001/2026", "GK.1.2026", "spis_tresci_wzor",
+                                      {"uwagi": "poprawione"}),
+              lambda d: d["dane"] == {"uwagi": "poprawione"}),
+    "ustaw_numer": (lambda k: operaty.ustaw_numer(k, "002/2026", "nr_operatu"),
+                    lambda d: d["nr_operatu"] == "002/2026"),
+    "notatka": (lambda k: operaty.zapisz_notatke(k, "czeka na mapę"),
+                lambda d: d["notatka"] == "czeka na mapę"),
+    "wpis": (lambda k: operaty.oznacz_wpis(k, 7), lambda d: d["wpis"] == 7),
+}
+
+
+@pytest.mark.parametrize("czeka", ["skladanie", "popraw"])
+@pytest.mark.parametrize("skladanie, zapis", [
+    ("uklad", "zaloz"), ("osobny_pdf", "zaloz"), ("uklad", "ustaw_numer"),
+    ("osobny_pdf", "notatka"), ("uklad", "wpis")])
+def test_skladanie_w_trakcie_poprawiania_nie_cofa_opisu_operatu(srodowisko, monkeypatch,
+                                                               skladanie, zapis, czeka):
+    """„Złóż PDF” zapisuje w `operat.json` układ kafelków i skrót PDF-a pisma, a „Popraw”
+    z drugiej karty przepisuje ten plik w tym samym czasie (`zaloz`, nowy numer, numer
+    wpisu), tak jak opis operatu. Każdy czyta plik, zmienia go i zapisuje w całości — bez
+    blokady zapis, który skończył się później, kasował zmianę drugiego. Z blokadą drugi
+    zapis czeka na pierwszy i oba zostają.
+
+    W obie strony (`czeka`): jeden przeczytał i stoi przed zapisem, drugi w tym czasie
+    zapisuje w całości. Sama blokada odczytu (`opis`) tego nie załatwia — ona tylko
+    każe odczytowi czekać na trwający zapis, a między odczytem a zapisem bez blokady
+    zapisu drugi zdąży swoje."""
+    katalog, _ = operaty.zaloz("001/2026", "GK.1.2026", "spis_tresci_wzor", {"uwagi": "stare"})
+    prawdziwy = operaty.opis
+    przeczytal, dalej = threading.Event(), threading.Event()
+
+    def opis(sciezka):
+        dane = prawdziwy(sciezka)
+        if threading.current_thread().name == czeka and not przeczytal.is_set():
+            przeczytal.set()                   # przeczytało i zaraz zapisze
+            dalej.wait(5)
+        return dane
+
+    monkeypatch.setattr(operaty, "opis", opis)
+    (zloz_zapis, zlozone), (popraw_zapis, poprawione) = SKLADANIE[skladanie], ZAPISZ[zapis]
+    watki = {"skladanie": threading.Thread(target=zloz_zapis, args=(katalog,), name="skladanie"),
+             "popraw": threading.Thread(target=popraw_zapis, args=(katalog,), name="popraw")}
+    pierwszy = watki[czeka]
+    drugi = watki["popraw" if czeka == "skladanie" else "skladanie"]
+    pierwszy.start()
+    try:
+        assert przeczytal.wait(5)
+        drugi.start()
+        drugi.join(0.5)                # bez blokady drugi zapis kończy się tutaj
+    finally:
+        dalej.set()
+        pierwszy.join(5)
+        drugi.join(5)
+
+    dane = prawdziwy(katalog)
+    assert poprawione(dane)
+    assert zlozone(dane)
+
+
+def _zapis_obcina_i_czeka(monkeypatch, watek: str):
+    """`Path.write_text` jak w bibliotece — `open(..., "w")` obcina plik od razu, potem
+    `write` — tylko z przerwą między jednym a drugim, w wątku o tej nazwie."""
+    prawdziwy = Path.write_text
+    obcieto, dalej = threading.Event(), threading.Event()
+
+    def zapis(sciezka, dane, encoding=None, errors=None, newline=None):
+        if sciezka.name == operaty.PLIK_OPISU and threading.current_thread().name == watek:
+            with open(sciezka, "w", encoding=encoding, errors=errors, newline=newline) as plik:
+                obcieto.set()
+                dalej.wait(5)
+                return plik.write(dane)
+        return prawdziwy(sciezka, dane, encoding=encoding, errors=errors, newline=newline)
+
+    monkeypatch.setattr(Path, "write_text", zapis)
+    return obcieto, dalej
+
+
+def test_odczyt_opisu_czeka_na_trwajacy_zapis(srodowisko, monkeypatch):
+    """Zapis `operat.json` obcina plik, zanim go zapisze, a odczyt w tej chwili dawał
+    pusty opis — z którego potem liczyło się, który złożony PDF jest „stary” i czy PDF
+    pisma jest nasz. Odczyt czeka na koniec zapisu."""
+    katalog, _ = operaty.zaloz("001/2026", "GK.1.2026", "spis_tresci_wzor", {"uwagi": "x"})
+    obcieto, dalej = _zapis_obcina_i_czeka(monkeypatch, "zapis")
+    zapis = threading.Thread(target=operaty.zapisz_notatke, args=(katalog, "czeka na mapę"),
+                             name="zapis")
+    wynik: dict = {}
+    czytanie = threading.Thread(target=lambda: wynik.update(opis=operaty.opis(katalog)))
+    zapis.start()
+    try:
+        assert obcieto.wait(5)
+        czytanie.start()
+        czytanie.join(0.3)
+        assert czytanie.is_alive(), wynik          # czeka, zamiast czytać obcięty plik
+    finally:
+        dalej.set()
+        zapis.join(5)
+        czytanie.join(5)
+
+    assert wynik["opis"]["nr_roboty"] == "GK.1.2026"
+    assert wynik["opis"]["notatka"] == "czeka na mapę"
+
+
+def test_poprawka_bez_zmiany_numeru_nie_kasuje_zlozonego_operatu_w_trakcie_skladania(
+        srodowisko, monkeypatch):
+    """„Złóż PDF” w jednej karcie zapisuje układ kafelków, a „Popraw” w drugiej, bez zmiany
+    numeru roboty, woła `usun_stary_wynik`. Z obciętego `operat.json` wychodził pusty numer
+    roboty, więc bieżący złożony operat — np. wersja wysłana do ośrodka — uchodził za
+    „stary” i znikał, a brat czytał, że numer roboty się zmienił."""
+    katalog, _ = operaty.zaloz("001/2026", "GK.1.2026", "spis_tresci_wzor", {"uwagi": "x"})
+    zlozony = katalog / "GK.1.2026.pdf"
+    zlozony.write_bytes(b"%PDF-1.4 wersja wyslana do osrodka")
+    obcieto, dalej = _zapis_obcina_i_czeka(monkeypatch, "skladanie")
+    zloz = threading.Thread(target=operaty.zapisz_uklad,
+                            args=(katalog, ["spis_tresci.docx"], {}), name="skladanie")
+    komunikaty: dict = {}
+    popraw = threading.Thread(target=lambda: komunikaty.update(
+        k=operaty.usun_stary_wynik(katalog, "GK.1.2026")))          # numer bez zmian
+    zloz.start()
+    try:
+        assert obcieto.wait(5)
+        popraw.start()
+        popraw.join(0.3)
+    finally:
+        dalej.set()
+        zloz.join(5)
+        popraw.join(5)
+
+    assert zlozony.is_file(), komunikaty
+    assert komunikaty == {"k": []}
 
 
 def test_obroty_zerowe_nie_smieca_w_pliku(srodowisko):

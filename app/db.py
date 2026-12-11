@@ -35,6 +35,35 @@ CREATE TABLE IF NOT EXISTS opisy_sprawozdania (
     opis   TEXT NOT NULL
 );
 
+-- Gotowe rodzaje zamierzeń budowlanych do oświadczenia do PINB („Budynek mieszkalny
+-- jednorodzinny”…): krótkie teksty wybierane z listy zamiast pisania od nowa. Jak opisy
+-- sprawozdania, tylko bez osobnej nazwy — sam tekst jest swoją nazwą.
+CREATE TABLE IF NOT EXISTS zamierzenia (
+    id     INTEGER PRIMARY KEY AUTOINCREMENT,
+    tekst  TEXT NOT NULL
+);
+
+-- Powiatowe inspektoraty nadzoru budowlanego — adresaci oświadczenia do PINB (patrz
+-- app/inspektoraty.py). Lista jedzie z programem i przy starcie trafia tutaj; przycisk
+-- w Ustawieniach podmienia ją świeższą z internetu.
+CREATE TABLE IF NOT EXISTS inspektoraty (
+    klucz        TEXT PRIMARY KEY,     -- wpis w słowniku GUNB, np. 'ckob_nb_pinb-sla_ty'
+    regon        TEXT,
+    nazwa        TEXT NOT NULL,
+    ulica        TEXT,                 -- pierwsza linijka adresu: 'ul. Grota-Roweckiego 42'
+    kod          TEXT,
+    miejscowosc  TEXT,                 -- miejscowość poczty
+    wojewodztwo  TEXT,                 -- '24'
+    powiaty      TEXT,                 -- kody TERYT powiatów po przecinku: '2463,2476'
+    obszar       TEXT                  -- 'miasto Chorzów, miasto Świętochłowice'
+);
+
+-- skąd jest lista inspektoratów i na jaki dzień
+CREATE TABLE IF NOT EXISTS inspektoraty_stan (
+    klucz    TEXT PRIMARY KEY,
+    wartosc  TEXT NOT NULL
+);
+
 -- liczniki numeracji, np. ("operat", 2026) -> 17
 CREATE TABLE IF NOT EXISTS liczniki (
     nazwa  TEXT NOT NULL,
@@ -342,6 +371,24 @@ def dodaj_opis_sprawozdania(nazwa: str, opis: str) -> int:
 def usun_opis_sprawozdania(opis_id: int) -> None:
     with polaczenie() as con:
         con.execute("DELETE FROM opisy_sprawozdania WHERE id = ?", (opis_id,))
+
+
+def zamierzenia() -> list[sqlite3.Row]:
+    """Gotowe rodzaje zamierzeń budowlanych — w kolejności dodania: wzorcowy, dostarczony
+    z programem, stoi pierwszy, a własne brata dochodzą pod nim."""
+    with polaczenie() as con:
+        return con.execute("SELECT id, tekst FROM zamierzenia ORDER BY id").fetchall()
+
+
+def dodaj_zamierzenie(tekst: str) -> int:
+    with polaczenie() as con:
+        kursor = con.execute("INSERT INTO zamierzenia (tekst) VALUES (?)", (tekst.strip(),))
+        return int(kursor.lastrowid)
+
+
+def usun_zamierzenie(zamierzenie_id: int) -> None:
+    with polaczenie() as con:
+        con.execute("DELETE FROM zamierzenia WHERE id = ?", (zamierzenie_id,))
 
 
 # --- ustawienia (dane stałe geodety, podstawiane do każdego dokumentu) -------

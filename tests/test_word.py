@@ -161,6 +161,28 @@ def test_wsad_uruchamia_worda_tylko_raz(tmp_path, monkeypatch):
         f"wsad przestał być wsadem (4 dokumenty w {czas:.1f} s)")
 
 
+def test_wsad_zglasza_dokument_zaraz_po_eksporcie_wordem(tmp_path):
+    """Podgląd pisma dostaje odcisk zaraz po swojej konwersji, jeszcze w trakcie sesji
+    Worda (`po_kazdym`), a nie po całym wsadzie — „Złóż PDF” bierze go bez czekania na
+    resztę. W chwili zgłoszenia PDF tego dokumentu jest już na miejscu, następnego jeszcze
+    nie, a odcisk dopisany pypdf-em do PDF-a z Worda daje się odczytać i nie psuje treści."""
+    pary = [(dokument(tmp_path / f"d{i}.docx", f"Dokument {i}"), tmp_path / f"d{i}.pdf")
+            for i in range(3)]
+    zgloszone = []
+
+    def zglos(numer):
+        pdf.dopisz_metadane(pary[numer][1], {operaty.ODCISK_PISMA: f"odcisk {numer}"})
+        zgloszone.append((numer, [cel.exists() for _, cel in pary]))
+
+    assert len(pdf.docx_na_pdf_wsad(pary, po_kazdym=zglos)) == 3
+
+    assert zgloszone == [(0, [True, False, False]), (1, [True, True, False]),
+                         (2, [True, True, True])]
+    for numer, (_, cel) in enumerate(pary):
+        assert pdf.metadana(cel, operaty.ODCISK_PISMA) == f"odcisk {numer}"
+        assert f"Dokument {numer}" in tekst_pdf(cel)
+
+
 def test_zakladki_z_naglowkow(tmp_path):
     """Pilnuje `CreateBookmarks` — inaczej nikt nie zauważy braku, aż ktoś otworzy operat."""
     zrodlo = dokument(tmp_path / "z_naglowkiem.docx", naglowek="Sprawozdanie techniczne")

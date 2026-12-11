@@ -104,6 +104,11 @@
   a na stronie z listą operatów stoi czerwony pasek z nazwą tego pliku — po jego zamknięciu
   i ponownym uruchomieniu aktualizacja dojdzie sama, a pasek zniknie. Gdyby coś przerwało
   ją w połowie, program wraca do poprzedniej wersji.</p>
+<p class="szary">Formularz otwarty w przeglądarce jeszcze <strong>przed aktualizacją</strong>
+  nie ma pól, które przywiozła nowa wersja. <strong>Zapisz</strong> działa w nim jak zwykle,
+  a przy poprawianiu operatu to, co było wpisane w tych polach, zostaje — ale dokumentu,
+  którego karty formularz nie miał (np. oświadczenia do PINB), program wtedy nie zrobi.
+  Strona operatu powie to wprost: kliknij <strong>Popraw</strong> i zapisz jeszcze raz.</p>
 
 <h2 id="statystyki">Co program o sobie wysyła</h2>
 <p>Przy uruchamianiu program wysyła bratu <strong>trzy liczby ze stopki</strong> — ile
@@ -512,6 +517,87 @@ Wykonano: brak
   operatu. Przycisk <strong>„Otwórz katalog”</strong> (na liście operatów, na stronie
   operatu i na stronie składania) otwiera go od razu w Eksploratorze.</p>
 
+<h2 id="pinb">Oświadczenie do PINB</h2>
+<p>Przy rodzaju pracy <strong>„Geodezyjna inwentaryzacja powykonawcza obiektów
+  budowlanych”</strong> na dole formularza włącza się karta <strong>„Oświadczenie do
+  PINB”</strong> — informacja uprawnionego geodety dla powiatowego inspektoratu nadzoru
+  budowlanego (art. 57 ust. 1 pkt 5 Prawa budowlanego). Przy każdym innym rodzaju pracy
+  karta jest wyszarzona, a pismo nie powstaje.</p>
+<table class="lista">
+  <tr><th class="waski">W piśmie</th><th>Skąd program to bierze</th></tr>
+  <tr><td>data w prawym górnym rogu</td>
+      <td>pole „Data zgłoszenia do PINB” w karcie — na start dzisiejsza</td></tr>
+  <tr><td>adresat</td>
+      <td>lista wszystkich powiatowych inspektoratów w Polsce, pogrupowana województwami.
+          Inspektorat właściwy dla powiatu wybranego w „Położeniu” program wstawia sam;
+          inny wybierasz z listy i klikasz <strong>Załaduj</strong>. Gdy w polu stoi inny
+          adresat niż urząd, który lista podaje dla powiatu działki, program mówi o tym pod
+          listą. Do pisma wchodzi to, co stoi w polu, linijka po linijce — adres możesz
+          w nim poprawić</td></tr>
+  <tr><td>rodzaj zamierzenia budowlanego</td>
+      <td>wpisujesz albo ładujesz gotowiec z listy. Gotowce dokładasz i usuwasz
+          w <a href="/ustawienia#oswiadczenie">Ustawieniach</a>; standardowy to „Budynek
+          mieszkalny jednorodzinny”</td></tr>
+  <tr><td>miejscowość, ulica, nr, nr lokalu, nr działki, obręb</td>
+      <td>z karty „Położenie” — ulica, nr budynku i nr lokalu to pola pod numerem działki.
+          Pusty nr lokalu wychodzi w piśmie jako kreska</td></tr>
+  <tr><td>sygnatura decyzji, data wydania, wydana przez</td><td>pola w karcie</td></tr>
+  <tr><td>zgodnie / niezgodnie</td>
+      <td>wybór w karcie — niewybrane słowo jest w piśmie skreślone</td></tr>
+</table>
+<p><strong>To pismo nie jest częścią operatu.</strong> Leży w katalogu operatu jako osobny
+  plik <code>oswiadczenie_PINB.docx</code>, ale nie ma go wśród kafelków i nie wchodzi do
+  złożonego PDF-a. <strong>Złóż PDF</strong> robi z niego dodatkowo osobny
+  <code>oswiadczenie_PINB.pdf</code> w tym samym katalogu — link do niego jest na stronie
+  składania, w ramce „Poza operatem”. Gdy poprawka zmieni coś, co wchodzi do pisma, ta
+  ramka powie, że PDF oświadczenia trzeba złożyć jeszcze raz. PDF pisma, które od
+  ostatniego razu się nie zmieniło, program zostawia, jak jest — nie zrobi go od nowa przy
+  każdym <strong>Złóż PDF</strong>.</p>
+<p><strong>Podpisaną kopię albo skan pisma</strong> zapisz w katalogu operatu pod nazwą
+  zaczynającą się od <code>oswiadczenie_PINB</code>, np.
+  <code>oswiadczenie_PINB_podpisane.pdf</code>. Taki PDF też nie jest kafelkiem i nie wejdzie
+  do złożonego operatu — wymienia go ramka „Poza operatem”, z linkiem do otwarcia (gdy pliku
+  nie da się przeczytać, bo trzyma go inny program, ramka powie, co zamknąć) — a program
+  go nie zmienia ani nie usuwa. PDF o innej nazwie (np. <code>skan_pisma.pdf</code>) jest
+  zwykłym kafelkiem, jak każdy Twój plik: wejdzie do operatu, jeśli go nie wyłączysz.</p>
+<p>Kopię zapisaną pod samą nazwą <code>oswiadczenie_PINB.pdf</code> — także PDF zapisany
+  wprost z Worda (Plik → Zapisz jako → PDF), bo Word podsuwa właśnie tę nazwę — program też
+  <strong>nie nadpisze i nie usunie</strong> — nadpisuje tylko PDF, który sam zrobił. Póki
+  pismo się nie zmienia, nie ma z nią kłopotu; gdy <strong>Popraw</strong> zmieni coś, co
+  wchodzi do pisma, <strong>Złóż PDF</strong> poprosi, żeby zmienić jej nazwę (np. na
+  <code>oswiadczenie_PINB_podpisane.pdf</code>, a gdy taki plik już jest — na wolną nazwę
+  z numerem), i dopiero wtedy zrobi nowy PDF pisma. Program pamięta, z której wersji pisma
+  jest taki PDF: zapisany z Worda przed poprawką — w programie albo wprost w Wordzie — nie
+  stanie się „aktualny” od tego, że go podpiszesz w czytniku albo skopiujesz katalog na inny
+  komputer; tak samo skan z kopii odłożony potem pod tę nazwę. A zapisany po poprawce jest
+  aktualny od razu — tylko <strong>zanim zrobisz PDF w Wordzie, zapisz pismo</strong>
+  (Ctrl+S): PDF zrobiony przed zapisaniem pisma program weźmie za zrobiony sprzed
+  poprawki.</p>
+<p class="szary">Lista inspektoratów jest zapisana w programie, więc
+  <strong>działa bez internetu</strong>. To, który inspektorat obsługuje który powiat,
+  pochodzi ze słownika Głównego Urzędu Nadzoru Budowlanego, a adresy — z Katalogu
+  Podmiotów Publicznych na dane.gov.pl. Nowa wersja programu przywozi świeżą listę sama;
+  odświeżyć ją możesz też w <a href="/ustawienia#inspektoraty">Ustawieniach</a> (plik ma
+  ok. 47 MB, więc przy słabym łączu trwa to kilka minut). Gdy pobieranie się nie uda albo
+  je przerwiesz, zostaje dotychczasowa lista. Zostaje też wtedy, gdy pobrana lista
+  któremuś powiatowi zabrałaby adres, przypisała inny urząd, przypisała mu dwa urzędy
+  naraz albo w ogóle by go pominęła — to zwykle błąd w źródłach, a nie zmiana w urzędach;
+  poprawiona lista przyjdzie z nową wersją programu.</p>
+<p class="szary">Kilka miast ma dwa inspektoraty — miejski i powiatowy (np. Bielsko-Biała,
+  Płock), a niektóre obsługują też sąsiedni powiat (Chorzów — także Świętochłowice). Dlatego
+  przy każdej pozycji listy stoi w nawiasie obszar, który inspektorat obsługuje.</p>
+<p class="szary">Zmiana rodzaju pracy na inny i <strong>Zapisz</strong> usuwa oświadczenie
+  z katalogu, a jego PDF — tylko taki, jaki zrobił program: podpisana kopia albo skan pod
+  tą nazwą zostają, a strona operatu powie, że zostały. Do złożonego operatu nie wejdą —
+  ramka „Poza operatem” na stronie składania dalej je wymienia. Dane z karty zostają przy
+  operacie — po powrocie do inwentaryzacji
+  formularz ma je na miejscu. Z jednym wyjątkiem: jeśli w tym czasie zmienisz powiat
+  działki, a adresatem był inspektorat wstawiony przez program, po powrocie program wstawi
+  inspektorat nowego powiatu. Adres wpisany albo poprawiony ręcznie zostaje — tak samo
+  adres z listy, który od tamtej pory się zmienił (np. po odświeżeniu listy w Ustawieniach),
+  bo program nie ma już po czym poznać, że to on go wstawił. Wtedy pod listą zobaczysz,
+  który urząd lista podaje teraz dla powiatu działki.</p>
+
 <h2 id="kolor">Kolor programu</h2>
 <p>W <a href="/ustawienia#wyglad">Ustawieniach → Kolor programu</a> wybierasz jeden z sześciu
   kolorów przewodnich — tak jak kolory z tapety w telefonie: niebieski, zielony, fioletowy,
@@ -546,7 +632,8 @@ Wykonano: brak
   <code>auto_numer</code> (kolejny numer nadawany automatycznie),
   <code>teryt</code> (<a href="#teryt">listy województwo → powiat → jednostka
   ewidencyjna → obręb</a>), <code>wybor_wielokrotny</code>
-  (<a href="#spis">lista do odhaczenia</a>).</p>
+  (<a href="#spis">lista do odhaczenia</a>), <code>radio</code> (jedna z kilku
+  możliwości, np. „zgodnie / niezgodnie”).</p>
 <p class="szary">Dane, które nie zmieniają się między robotami — Twoje nazwisko, numer
   uprawnień, pieczątka firmy — wpisz po prostu na stałe w szablon Worda. Nie ma sensu
   klikać ich za każdym razem ani trzymać w programie.</p>

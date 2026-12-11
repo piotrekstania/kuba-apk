@@ -70,3 +70,44 @@ def zasiej() -> int:
 
     db.zapisz_ustawienia({KLUCZ_USTAWIEN: json.dumps(sorted(juz), ensure_ascii=False)})
     return dodane
+
+
+# --- rodzaje zamierzeń budowlanych (oświadczenie do PINB) ------------------------
+#
+# Ta sama zasada co przy opisach: wzorcowy rodzaj („Budynek mieszkalny jednorodzinny”)
+# jedzie w `szablony/` i trafia do bazy raz — skasowany przez brata nie wraca.
+
+PLIK_ZAMIERZEN = "zamierzenia_budowlane.json"
+KLUCZ_ZAMIERZEN = "zamierzenia_zasiane"
+
+
+def zamierzenia_wzorcowe() -> list[str]:
+    """Rodzaje zamierzeń dostarczone z programem. Zły plik = pusta lista, nie awaria."""
+    try:
+        dane = json.loads((SZABLONY / PLIK_ZAMIERZEN).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    if not isinstance(dane, list):
+        return []
+    teksty = [p.strip() for p in dane if isinstance(p, str)]
+    return [t for t in teksty if t]
+
+
+def zasiej_zamierzenia() -> int:
+    """Dokłada brakujące rodzaje wzorcowe. Zwraca, ile doszło."""
+    try:
+        juz = set(json.loads(db.wczytaj_ustawienia().get(KLUCZ_ZAMIERZEN, "[]")))
+    except ValueError:
+        juz = set()
+    do_zasiania = [t for t in zamierzenia_wzorcowe() if t not in juz]
+    if not do_zasiania:
+        return 0
+    istniejace = {w["tekst"] for w in db.zamierzenia()}
+    dodane = 0
+    for tekst in do_zasiania:
+        if tekst not in istniejace:
+            db.dodaj_zamierzenie(tekst)
+            dodane += 1
+        juz.add(tekst)
+    db.zapisz_ustawienia({KLUCZ_ZAMIERZEN: json.dumps(sorted(juz), ensure_ascii=False)})
+    return dodane

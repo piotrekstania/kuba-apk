@@ -117,6 +117,30 @@ def test_sklejanie_bez_tytulu_nie_dopisuje_metadanych(tmp_path):
     assert not (PdfReader(str(wynik)).metadata or {}).get("/Title")
 
 
+def test_dodatkowe_metadane_wracaja_z_pliku(tmp_path):
+    """Osobny PDF pisma niesie odcisk pliku Worda, z którego powstał (`operaty.ODCISK_PISMA`)
+    — po nim program poznaje, czy PDF ma obecną treść, bez patrzenia na daty plików."""
+    a = _pdf(tmp_path / "a.pdf")
+    wynik = pdf.polacz_pdf([a], tmp_path / "pismo.pdf", tytul="pismo",
+                           metadane={"/ZrodloPisma": "abc123"})
+
+    assert pdf.metadana(wynik, "/ZrodloPisma") == "abc123"
+    assert PdfReader(str(wynik)).metadata.title == "pismo"
+    assert pdf.metadana(wynik, "/Inny") is None
+    assert pdf.metadana(a, "/ZrodloPisma") is None
+
+
+@pytest.mark.parametrize("tresc", [b"", b"%PDF-1.7 urwany", b"to nie jest PDF"])
+def test_metadana_z_pliku_nie_do_odczytania_to_brak(tmp_path, tresc):
+    """Pod nazwą pisma bywa plik brata (skan, kopia z innego programu) albo urwany zapis —
+    odczyt metadanych nie może wywrócić strony składania."""
+    plik = tmp_path / "pismo.pdf"
+    plik.write_bytes(tresc)
+
+    assert pdf.metadana(plik, "/ZrodloPisma") is None
+    assert pdf.metadana(tmp_path / "nie_ma.pdf", "/ZrodloPisma") is None
+
+
 # --- Word, który stanął na oknie dialogowym ---------------------------------------
 #
 # Word bez okna potrafi stanąć na pytaniu, którego nikt nie widzi (aktywacja,
@@ -290,6 +314,162 @@ def test_po_zawieszeniu_robota_w_tle_nie_uruchamia_worda(tmp_path, monkeypatch):
     assert len(starty) == 2
 
 
+def _libreoffice_z_atrapy(monkeypatch, tmp_path) -> None:
+    """LibreOffice bez LibreOffice'a: „uruchomienie” zapisuje PDF każdego pliku w --outdir."""
+    monkeypatch.setattr(pdf, "sciezka_libreoffice", lambda: "/usr/bin/soffice")
+    monkeypatch.setattr(pdf, "KATALOG_ROBOCZY", tmp_path)
+
+    def uruchom(polecenie, **_):
+        katalog = Path(polecenie[polecenie.index("--outdir") + 1])
+        for plik in polecenie[polecenie.index("--outdir") + 2:]:
+            (katalog / (Path(plik).stem + ".pdf")).write_bytes(b"%PDF-1.4 atrapa")
+        return types.SimpleNamespace(stdout="", stderr="", returncode=0)
+
+    monkeypatch.setattr(pdf.subprocess, "run", uruchom)
+
+
+@pytest.mark.parametrize("konwerter", ["word", "libreoffice"])
+def test_wsad_zglasza_dokument_zaraz_po_jego_konwersji(tmp_path, monkeypatch, konwerter):
+    """Podgląd pisma dostaje odcisk zaraz po swojej konwersji, a nie po całym wsadzie —
+    inaczej „Złóż PDF” czekało na resztę wsadu, także na plik brata, na którym Word stoi
+    do limitu strażnika. Wsad woła więc `po_kazdym` po każdym gotowym dokumencie: Word
+    zaraz po jego eksporcie, LibreOffice (komplet jednym uruchomieniem) zaraz po wstawieniu
+    jego PDF-a na miejsce. W obu razach jego PDF już jest, następnych jeszcze nie."""
+    if konwerter == "word":
+        _podstaw_worda(monkeypatch, zawies=False, procesy=[set(), {4242}])
+    else:
+        _libreoffice_z_atrapy(monkeypatch, tmp_path / "robocze")
+        (tmp_path / "robocze").mkdir()
+    monkeypatch.setattr(pdf, "dostepny_konwerter", lambda: konwerter)
+    pary = [_docx(tmp_path, f"d{numer}") for numer in range(3)]
+    zgloszone = []
+
+    zrobione = pdf.docx_na_pdf_wsad(pary, po_kazdym=lambda numer: zgloszone.append(
+        (numer, [cel.exists() for _, cel in pary])))
+
+    assert len(zrobione) == 3
+    assert zgloszone == [(0, [True, False, False]), (1, [True, True, False]),
+                         (2, [True, True, True])]
+
+
+def test_wsad_zglasza_dokumenty_takze_przy_ponowieniach_pojedynczo(tmp_path, monkeypatch):
+    """Wsad padł, dokumenty idą pojedynczo — każdy gotowy zgłasza się tak samo, a ten,
+    który i pojedynczo nie wyszedł, nie zgłasza się wcale."""
+    monkeypatch.setattr(pdf, "sciezka_libreoffice", lambda: "/usr/bin/soffice")
+
+    def libreoffice(zrodlo, cel):
+        if Path(zrodlo).name == "1.docx":
+            raise pdf.BrakKonwertera("LibreOffice nie utworzył PDF-a.")
+        Path(cel).write_bytes(b"%PDF")
+
+    monkeypatch.setattr(pdf, "_konwersja_libreoffice", libreoffice)
+    wywolania, pary = _wsad_pada_a_ponowienie_stoi(monkeypatch, tmp_path, dokumentow=3)
+    zgloszone = []
+
+    pdf.docx_na_pdf_wsad(pary, po_kazdym=zgloszone.append)
+
+    assert zgloszone == [0, 2]
+
+
+def _licz_uruchomienia_libreoffice(monkeypatch) -> list[list[str]]:
+    """Pliki każdego uruchomienia LibreOffice'a (po podstawieniu atrapy `soffice`)."""
+    uruchomienia: list[list[str]] = []
+    atrapa = pdf.subprocess.run
+
+    def uruchom(polecenie, **kwargs):
+        uruchomienia.append([Path(p).name for p in polecenie[polecenie.index("--outdir") + 2:]])
+        return atrapa(polecenie, **kwargs)
+
+    monkeypatch.setattr(pdf.subprocess, "run", uruchom)
+    return uruchomienia
+
+
+@pytest.mark.parametrize("konwerter", ["word", "libreoffice"])
+def test_blad_zgloszenia_nie_wywraca_wsadu(tmp_path, monkeypatch, konwerter):
+    """Zgłoszenie dopisuje odcisk do podglądu pisma — jego błąd nie może zatrzymać
+    konwersji reszty dokumentów ani zepchnąć wsadu na ponowienia pojedynczo: każde to
+    osobny start konwertera, a w Wordzie także osobny limit czasu strażnika."""
+    if konwerter == "word":
+        _podstaw_worda(monkeypatch, zawies=False, procesy=[set(), {4242}])
+        starty = _licz_starty(monkeypatch)
+    else:
+        (tmp_path / "robocze").mkdir()
+        _libreoffice_z_atrapy(monkeypatch, tmp_path / "robocze")
+        starty = _licz_uruchomienia_libreoffice(monkeypatch)
+    monkeypatch.setattr(pdf, "dostepny_konwerter", lambda: konwerter)
+    pary = [_docx(tmp_path, f"d{numer}") for numer in range(2)]
+    zgloszenia = []
+
+    def zglos(numer):
+        zgloszenia.append(numer)
+        raise OSError("dysk pełny")
+
+    assert len(pdf.docx_na_pdf_wsad(pary, po_kazdym=zglos)) == 2
+    assert len(starty) == 1
+    assert zgloszenia == [0, 1]
+
+
+def _libreoffice_jak_na_windowsie(monkeypatch, robocze: Path) -> list[list[str]]:
+    """Atrapa `soffice`, która zapisuje PDF w --outdir jak prawdziwy LibreOffice: pod nazwą
+    pliku bez rozszerzenia, nadpisując plik o tej samej nazwie — tak jak na Windowsie,
+    także przy innej wielkości liter (zostaje wtedy nazwa pierwszego). PDF mówi, z którego
+    pliku powstał. Zwraca pliki każdego uruchomienia."""
+    monkeypatch.setattr(pdf, "sciezka_libreoffice", lambda: "/usr/bin/soffice")
+    monkeypatch.setattr(pdf, "KATALOG_ROBOCZY", robocze)
+    monkeypatch.setattr(pdf, "dostepny_konwerter", lambda: "libreoffice")
+    uruchomienia: list[list[str]] = []
+
+    def uruchom(polecenie, **_):
+        katalog = Path(polecenie[polecenie.index("--outdir") + 1])
+        pliki = [Path(p) for p in polecenie[polecenie.index("--outdir") + 2:]]
+        uruchomienia.append([p.name for p in pliki])
+        for plik in pliki:
+            nazwa = plik.stem + ".pdf"
+            istniejacy = next((p for p in katalog.iterdir()
+                               if p.name.casefold() == nazwa.casefold()), None)
+            (istniejacy or katalog / nazwa).write_bytes(b"%PDF-1.4 " + plik.name.encode())
+        return types.SimpleNamespace(stdout="", stderr="", returncode=0)
+
+    monkeypatch.setattr(pdf.subprocess, "run", uruchom)
+    return uruchomienia
+
+
+@pytest.mark.parametrize("dawne", ["oswiadczenie_PINB.doc", "Oswiadczenie_PINB.doc"])
+def test_wsad_libreoffice_nie_miesza_plikow_o_tej_samej_nazwie(tmp_path, monkeypatch, dawne):
+    """LibreOffice nazywa PDF jak plik bez rozszerzenia, więc pismo z programu i dawne
+    pismo brata `oswiadczenie_PINB.doc` w jednym uruchomieniu dawały jeden plik: drugi
+    nadpisywał pierwszy, a wsad wstawiał go jako PDF obu — podgląd pisma dostawał treść
+    pisma brata i zaraz potem (`po_kazdym`) odcisk obecnego. Pliki o tej samej nazwie
+    (na Windowsie bez względu na wielkość liter) idą osobnymi uruchomieniami."""
+    (tmp_path / "robocze").mkdir()
+    uruchomienia = _libreoffice_jak_na_windowsie(monkeypatch, tmp_path / "robocze")
+    (tmp_path / "operat").mkdir()
+    pary = []
+    for nazwa in ("oswiadczenie_PINB.docx", "spis_tresci.docx", dawne):
+        (tmp_path / "operat" / nazwa).write_bytes(b"docx")
+        pary.append((tmp_path / "operat" / nazwa, tmp_path / "podglady" / f"{len(pary)}.pdf"))
+    zgloszone = []
+
+    zrobione = pdf.docx_na_pdf_wsad(pary, po_kazdym=lambda numer: zgloszone.append(
+        (numer, pary[numer][1].read_bytes())))
+
+    assert len(zrobione) == 3
+    assert sorted(zgloszone) == [(numer, b"%PDF-1.4 " + zrodlo.name.encode())
+                                 for numer, (zrodlo, _) in enumerate(pary)]
+    assert uruchomienia == [["oswiadczenie_PINB.docx", "spis_tresci.docx"], [dawne]]
+
+
+def test_wsad_libreoffice_bez_zderzen_nazw_to_jedno_uruchomienie(tmp_path, monkeypatch):
+    """Rozdzielanie zderzeń nie kosztuje nic, gdy ich nie ma: najdroższy jest start
+    konwertera, nie dokument."""
+    (tmp_path / "robocze").mkdir()
+    uruchomienia = _libreoffice_jak_na_windowsie(monkeypatch, tmp_path / "robocze")
+    pary = [_docx(tmp_path, nazwa) for nazwa in ("oswiadczenie_PINB", "spis", "mapa")]
+
+    assert len(pdf.docx_na_pdf_wsad(pary)) == 3
+    assert uruchomienia == [["oswiadczenie_PINB.docx", "spis.docx", "mapa.docx"]]
+
+
 def test_udana_konwersja_zdejmuje_pamiec_zawieszenia(tmp_path, monkeypatch):
     _podstaw_worda(monkeypatch, zawies=False, procesy=[set(), {4242}])
     starty = _licz_starty(monkeypatch)
@@ -420,7 +600,7 @@ def _wsad_pada_a_ponowienie_stoi(monkeypatch, tmp_path, dokumentow: int = 4):
     monkeypatch.setattr(pdf, "dostepny_konwerter", lambda: "word")
     wywolania: list[int] = []
 
-    def wsad(pary):
+    def wsad(pary, po_kazdym=None):
         wywolania.append(len(pary))
         if len(wywolania) == 1:
             raise RuntimeError("RPC_S_CALL_FAILED")

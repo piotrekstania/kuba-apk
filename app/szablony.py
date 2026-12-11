@@ -124,6 +124,7 @@ class Pole:
                                 # ("sprawozdanie") i przycisk wklejający wybrany
     formatowanie: bool = False  # pole przyjmuje pogrubienie/kursywę/podkreślenie
                                 # (wtedy znacznik w formatce musi być `{{r pole }}`)
+    wiersze: int = 0            # wysokość pola typu „textarea” w linijkach; 0 = domyślna
 
 
 @dataclass
@@ -144,6 +145,11 @@ class Szablon:
     # to sama pętla po wykazach — przy pustej liście powstawał **plik bez jednej litery**,
     # który szedł do konwersji i wychodził w składaniu operatu jako pusty kafelek.
     wymaga: str = ""
+    # Dokument z tych samych danych, ale **poza operatem** — pismo do urzędu, a nie część
+    # teczki (oświadczenie do PINB). Powstaje w katalogu operatu jak każdy inny, ale nie jest
+    # kafelkiem przy składaniu i nie wchodzi do scalonego PDF-a: „Złóż PDF” robi z niego
+    # osobny PDF nazwany jak plik Worda (`operaty.osobne_pdf`).
+    poza_operatem: bool = False
     pola: list[Pole] = field(default_factory=list)
 
     @property
@@ -154,6 +160,14 @@ class Szablon:
                 continue
             wynik.setdefault(pole.grupa, []).append(pole)
         return wynik
+
+
+def _liczba(wartosc: Any) -> int:
+    """Liczba z `.json` albo 0 — literówka w opisie pola nie może wywrócić formularza."""
+    try:
+        return max(0, int(wartosc or 0))
+    except (TypeError, ValueError):
+        return 0
 
 
 def _etykieta_z_klucza(klucz: str) -> str:
@@ -191,6 +205,7 @@ def wczytaj_szablon(plik: Path) -> Szablon:
         licznik=meta.get("licznik", ""),
         glowny=bool(meta.get("glowny", False)),
         wymaga=meta.get("wymaga", ""),
+        poza_operatem=bool(meta.get("poza_operatem", False)),
     )
 
     # Listy wielokrotnego użytku: `"listy": {"kst": [...]}` w `.json`, a pole albo podpole
@@ -233,6 +248,7 @@ def wczytaj_szablon(plik: Path) -> Szablon:
             etykieta_dodaj=surowe.get("etykieta_dodaj", ""),
             biblioteka=surowe.get("biblioteka", ""),
             formatowanie=bool(surowe.get("formatowanie")),
+            wiersze=_liczba(surowe.get("wiersze")),
         )
 
     # kolejność: najpierw pola opisane w .json, potem reszta wykryta w szablonie
@@ -266,15 +282,18 @@ def lista_skrocona() -> list[dict[str, str]]:
         if plik.name.startswith("~$"):
             continue
         nazwa = nazwa_dokumentu = _etykieta_z_klucza(plik.stem)
+        poza_operatem = False
         opis_json = plik.with_suffix(".json")
         if opis_json.exists():
             try:
                 meta = json.loads(opis_json.read_text(encoding="utf-8"))
                 nazwa = meta.get("nazwa", nazwa)
                 nazwa_dokumentu = meta.get("nazwa_dokumentu", "") or nazwa
-            except ValueError:
+                poza_operatem = bool(meta.get("poza_operatem", False))
+            except (ValueError, AttributeError):
                 pass
-        wynik.append({"id": plik.stem, "nazwa": nazwa, "nazwa_dokumentu": nazwa_dokumentu})
+        wynik.append({"id": plik.stem, "nazwa": nazwa, "nazwa_dokumentu": nazwa_dokumentu,
+                      "poza_operatem": poza_operatem})
     return wynik
 
 

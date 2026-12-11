@@ -26,8 +26,8 @@ from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile
 from starlette.exceptions import HTTPException as BladHTTP
 
-from . import (aktualizacja, db, generator, miniatury, operaty, opisy, pdf, raport,
-               statystyki, szablony, tekst, teryt, warianty, wyglad, zmiany)
+from . import (aktualizacja, db, generator, inspektoraty, miniatury, operaty, opisy, pdf,
+               raport, statystyki, szablony, tekst, teryt, warianty, wyglad, zmiany)
 from .config import DANE, WEB, WYNIKI
 
 
@@ -85,6 +85,17 @@ async def cykl_zycia(_: FastAPI):
         opisy.zasiej()
     except Exception:
         pass                    # wygoda, a nie funkcja — nie ma prawa zatrzymać startu
+    # to samo dla wzorcowego rodzaju zamierzenia w oświadczeniu do PINB
+    try:
+        opisy.zasiej_zamierzenia()
+    except Exception:
+        pass
+    # Lista inspektoratów nadzoru budowlanego jedzie z programem — do bazy trafia przy
+    # starcie, a nie przy aktualizacji (pułapka 7b), i bez sieci, więc działa od razu.
+    try:
+        inspektoraty.zasiej_z_programu()
+    except Exception:
+        pass
     # Porządki w `dane/kopie/` przy każdym starcie, a nie tylko przy aktualizacji:
     # aktualizację wykonuje kod, który użytkownik już ma, więc sprzątanie wpięte
     # w nią zaczynałoby działać dopiero przy następnej (patrz pułapka 7b).
@@ -352,6 +363,11 @@ def odczytaj_dane(formularz, szablon: szablony.Szablon) -> dict[str, Any]:
     for pole in szablon.pola:
         if pole.formatowanie and isinstance(proste.get(pole.klucz), str):
             proste[pole.klucz] = tekst.oczysc(proste[pole.klucz])
+        elif pole.typ == "textarea" and isinstance(proste.get(pole.klucz), str):
+            # Wielolinijkowe zwykłe pole (adresat pisma do PINB): przeglądarka łamie
+            # linijki „\r\n”, a do dokumentu ma iść samo „\n” — na tym łamie docxtpl,
+            # tak jak w wykazach (`_przytnij_wielolinijkowe`).
+            proste[pole.klucz] = proste[pole.klucz].replace("\r\n", "\n").replace("\r", "\n")
 
     # Wybór formatek z tabelki na dole. Zapisujemy **wszystkie** pozycje, także te
     # ustawione z powrotem na standardową (pusta wartość): brak klucza znaczyłby
@@ -365,18 +381,23 @@ def odczytaj_dane(formularz, szablon: szablony.Szablon) -> dict[str, Any]:
     return proste
 
 
-# Typy pól, które mogą włączać inne pola: skrypt formularza szuka przełącznika wśród pól
-# wyboru `pole__<klucz>`. Listy „dokumenty” tu nie ma, choć też rysuje pola wyboru — to,
-# które pozycje formularz pokazuje, zależy od szablonów, więc serwer nie zgaduje i takie
-# pole uznaje za włączone (dane nie są wtedy zachowywane, jak dawniej).
-PRZELACZNIKI = ("checkbox", "wybor_wielokrotny")
+# Typy pól, które mogą włączać inne pola: skrypt formularza szuka przełącznika wśród list
+# wyboru i pól wyboru `pole__<klucz>`. Listy „dokumenty” tu nie ma, choć też rysuje pola
+# wyboru — to, które pozycje formularz pokazuje, zależy od szablonów, więc serwer nie
+# zgaduje i takie pole uznaje za włączone (dane nie są wtedy zachowywane, jak dawniej).
+PRZELACZNIKI = ("checkbox", "wybor_wielokrotny", "select")
 # Pola, których formularz w ogóle nie wyszarza (nie dostają `data-aktywne-gdy`) —
 # przeglądarka wysyła je zawsze.
 NIEWYSZARZANE = ("tabela", "teryt")
+# Pola, które przeglądarka wysyła zawsze, gdy stoją w formularzu i nie są wyłączone —
+# także puste. Takie pole, którego nie przysłała, choć według serwera jest włączone,
+# w formularzu w ogóle nie stało (`_nieobecne`). Listy wyboru tu nie ma: bez żadnej
+# opcji nie wysyła niczego.
+WYSYLANE_ZAWSZE = ("text", "textarea", "date", "number")
 
 
 def _pole_aktywne(szablon: szablony.Szablon, pole: szablony.Pole, dane: dict[str, Any],
-                  _odwiedzone: frozenset[str] = frozenset()) -> bool:
+                  _odwiedzone: frozenset[str] = frozenset(), niepewne: bool = True) -> bool:
     """Czy pole jest w formularzu włączone — rozstrzygane dokładnie tak jak w skrypcie
     formularza (`odswiezZaleznosci` w `formularz.html`), bo tylko wtedy wiadomo, czego
     przeglądarka nie wysłała.
@@ -384,15 +405,30 @@ def _pole_aktywne(szablon: szablony.Szablon, pole: szablony.Pole, dane: dict[str
     Przełącznik musi być zaznaczony **i sam włączony** (łańcuch zależności), pozycja
     „zawsze” jest zaznaczona na stałe, ale wyłączona, więc skrypt liczy ją jak odznaczoną,
     a przełącznik, którego skrypt nie znajdzie, niczego nie wyłącza.
+
+    `niepewne` — co oddać, gdy serwer nie wie, czy skrypt pole wyszarzył: przełącznikiem
+    jest pozycja listy „dokumenty”, a czy ta pozycja stoi w formularzu, zależy od szablonów.
+    Do zachowywania danych (`_dane_wylaczonych`) to „włączone”, czyli dane nie zostają,
+    jak dawniej. Do szukania pól, których formularz nie miał (`_nieobecne`), „nie wiadomo”
+    to nie „na pewno włączone” — pole odznaczonego dokumentu nie przychodzi, bo jest
+    wyszarzone, a uchodziło za nieobecne i jego dawna treść zostawała w historii.
     """
     if not pole.aktywne_gdy or pole.typ in NIEWYSZARZANE or pole.klucz in _odwiedzone:
         return True
-    klucz, *reszta = pole.aktywne_gdy.split(":")
-    wartosc = reszta[0] if reszta else ""       # jak `const [klucz, wartosc] = ...split(':')`
+    # na **pierwszym** dwukropku — wartość listy wyboru może go sama zawierać
+    klucz, _, wartosc = pole.aktywne_gdy.partition(":")
     przelacznik = next((p for p in szablon.pola if p.klucz == klucz), None)
+    if przelacznik is not None and przelacznik.typ == "dokumenty":
+        return niepewne
     if przelacznik is None or przelacznik.typ not in PRZELACZNIKI:
         return True
-    if przelacznik.typ == "checkbox":
+    if przelacznik.typ == "select":
+        # Lista wyboru jest w formularzu zawsze, więc skrypt rozstrzyga zawsze — także
+        # o wartości, której na liście nie ma (wtedy pole zostaje wyłączone).
+        wybrana = dane.get(klucz)
+        wybrana = wybrana if isinstance(wybrana, str) else ""
+        zaznaczone = wybrana == wartosc if wartosc else bool(wybrana)
+    elif przelacznik.typ == "checkbox":
         if wartosc:                 # pole wyboru bez `value` nie pasuje nawet do `[value="on"]`
             return True
         zaznaczone = bool(dane.get(klucz))
@@ -408,7 +444,7 @@ def _pole_aktywne(szablon: szablony.Szablon, pole: szablony.Pole, dane: dict[str
         wybrane = dane.get(klucz)
         zaznaczone = isinstance(wybrane, list) and wartosc in wybrane
     return zaznaczone and _pole_aktywne(szablon, przelacznik, dane,
-                                        _odwiedzone | {pole.klucz})
+                                        _odwiedzone | {pole.klucz}, niepewne)
 
 
 def _wyslane(formularz: Any, klucz: str) -> bool:
@@ -418,21 +454,91 @@ def _wyslane(formularz: Any, klucz: str) -> bool:
                for nazwa in formularz.keys())
 
 
+def _nieobecne(szablon: szablony.Szablon, dane: dict[str, Any],
+               formularz: Any) -> tuple[set[str], set[str]]:
+    """Pola i karty dokumentów, których formularz w ogóle nie miał.
+
+    Tak wygląda zakładka otwarta jeszcze przed aktualizacją, która je przywiozła: brat
+    zostawia formularz otwarty, program w tym czasie się aktualizuje, a „Zapisz” wysyła
+    to, co ten stary formularz znał. Oświadczenie do PINB wychodziło wtedy bez adresata,
+    daty i decyzji — gotowe do wysłania, bez słowa ostrzeżenia — a „Popraw” kasowało dane
+    karty i nowe pola „Położenia”, bo nie przyszły.
+
+    Pole jest nieobecne, gdy przeglądarka wysłałaby je na pewno (`WYSYLANE_ZAWSZE`,
+    na pewno włączone — `niepewne=False`), a nie przyszło nic. Karta dokumentu (pola
+    włączane pozycją, która ten dokument uruchamia, np. `rodzaj_pracy:…`) jest nieobecna,
+    gdy nieobecne są wszystkie jej pola z `WYSYLANE_ZAWSZE` — wtedy cała, razem z polami
+    wyboru, których brak sam niczego nie mówi. Zwraca (klucze nieobecnych pól,
+    przełączniki nieobecnych kart).
+    """
+    pola = {pole.klucz for pole in szablon.pola
+            if pole.typ in WYSYLANE_ZAWSZE and pole.zrodlo != "ustawienia"
+            and _pole_aktywne(szablon, pole, dane, niepewne=False)
+            and not _wyslane(formularz, pole.klucz)}
+    karty: set[str] = set()
+    for pole in szablon.pola:
+        for opcja in pole.dokumenty:
+            przelacznik = f"{pole.klucz}:{opcja}"
+            karta = [p for p in szablon.pola if p.aktywne_gdy == przelacznik]
+            zawsze = [p for p in karta if p.typ in WYSYLANE_ZAWSZE and p.zrodlo != "ustawienia"]
+            if zawsze and all(p.klucz in pola for p in zawsze):
+                karty.add(przelacznik)
+    pola |= {p.klucz for p in szablon.pola
+             if p.aktywne_gdy in karty and p.zrodlo != "ustawienia"}
+    return pola, karty
+
+
 def _dane_wylaczonych(szablon: szablony.Szablon, dane: dict[str, Any], formularz: Any,
-                      poprzednie: Any) -> dict[str, Any]:
+                      poprzednie: Any, nieobecne: set[str] | None = None) -> dict[str, Any]:
     """Wcześniej wpisane dane pól, które są teraz wyłączone — do zachowania przy poprawce.
 
     Brat odznacza w spisie treści np. wykaz budynku, zapisuje, a przy następnym
     „Popraw” wszystkie jego wykazy były puste: wyłączonych pól przeglądarka nie wysyła,
     a zapis nadpisywał dane tym, co przyszło. Teraz zostają w historii i w `operat.json`,
     a gdy zaznaczy pozycję z powrotem, formularz ma je na miejscu. **Do dokumentu nie
-    wchodzą** — tam dalej trafia tylko to, co przyszło z formularza.
+    wchodzą** — tam dalej trafia tylko to, co przyszło z formularza. Tak samo pola,
+    których formularz w ogóle nie miał (`nieobecne`, patrz `_nieobecne`).
     """
     if not isinstance(poprzednie, dict):         # pułapka 36
         return {}
-    return {pole.klucz: poprzednie[pole.klucz] for pole in szablon.pola
-            if pole.klucz in poprzednie and not _pole_aktywne(szablon, pole, dane)
-            and not _wyslane(formularz, pole.klucz)}
+    nieobecne = nieobecne or set()
+    zachowane = {pole.klucz: poprzednie[pole.klucz] for pole in szablon.pola
+                 if pole.klucz in poprzednie
+                 and (pole.klucz in nieobecne or not _pole_aktywne(szablon, pole, dane))
+                 and not _wyslane(formularz, pole.klucz)}
+    # Wyjątek: adresat podpowiedziany przez program dla powiatu działki (oświadczenie do
+    # PINB), gdy powiat się zmienił. Skrypt formularza podmienia podpowiedź przy zmianie
+    # powiatu także w wyszarzonej karcie, ale tego pola przeglądarka już nie wysyła —
+    # zachowana, uchodziłaby przy następnym „Popraw” za wybraną świadomie i pismo
+    # poszłoby do urzędu dawnego powiatu. Co pole pokazuje, mówi ukryte `wstawione__…`
+    # spoza karty: tekst, który skrypt sam wstawił i który nadal stoi w polu. Inny niż
+    # zapisany — pole pokazuje już podpowiedź nowego powiatu, a zapisany adres znika
+    # (puste pole formularz wypełni sam, właściwym). Puste pole skrypt zgłasza napisem
+    # `[puste]`: różnym od każdego adresu, więc zapisany znika tą samą regułą — dotąd puste
+    # pole wysyłało pusty napis i adresat zdjęty przy zapisie z błędem wracał przy
+    # następnym „Zapisz”. Pusty albo brak ukrytego pola (stara zakładka, przeglądarka bez
+    # skryptów, adres wpisany ręcznie) — nic nie wiadomo, zapisany zostaje.
+    # Dotąd serwer zgadywał to z powiatu zapisanego przy operacie, a operat zapisany
+    # bez powiatu nie miał z czego zgadywać.
+    for pole in szablon.pola:
+        if pole.klucz not in zachowane or not pole.biblioteka:
+            continue
+        wstawione = _bez_konca_linii(formularz.get(f"wstawione__{pole.klucz}"))
+        if wstawione and wstawione != _bez_konca_linii(zachowane[pole.klucz]):
+            del zachowane[pole.klucz]
+    return zachowane
+
+
+def _wstawione(szablon: szablony.Szablon, formularz: Any) -> dict[str, str]:
+    """Ukryte pola skryptu adresata, które przyszły — wracają do formularza po błędzie
+    (`data-znane`), żeby skrypt nie zgadywał drugi raz, co sam wstawił."""
+    return {pole.klucz: _bez_konca_linii(formularz.get(f"wstawione__{pole.klucz}"))
+            for pole in szablon.pola
+            if pole.biblioteka and f"wstawione__{pole.klucz}" in formularz.keys()}
+
+
+def _bez_konca_linii(tekst: Any) -> str:
+    return str(tekst or "").replace("\r\n", "\n").strip()
 
 
 # --- strony ------------------------------------------------------------------
@@ -593,6 +699,27 @@ def _listy_dokumentow(szablon: szablony.Szablon) -> dict[str, list[dict[str, str
     return listy
 
 
+def _biblioteki() -> dict[str, list[dict[str, str]]]:
+    """Gotowe teksty dla pól z `"biblioteka"` w `.json`, po nazwie biblioteki.
+
+    Każda pozycja: `nazwa` (na liście), `tekst` (co wchodzi do pola), opcjonalnie `grupa`
+    (nagłówek na liście — województwo przy inspektoratach) i `powiaty` (kody TERYT, po
+    których formularz sam wybiera inspektorat dla powiatu działki).
+    """
+    biblioteki = {
+        "sprawozdanie": [{"nazwa": w["nazwa"], "tekst": w["opis"]}
+                         for w in db.opisy_sprawozdania()],
+        "zamierzenia": [{"nazwa": w["tekst"], "tekst": w["tekst"]} for w in db.zamierzenia()],
+    }
+    # Lista inspektoratów to wygoda — jej kłopot (np. uszkodzony wpis) nie może zabrać
+    # bratu formularza operatu. Wtedy pole adresata jest po prostu do wpisania ręcznie.
+    try:
+        biblioteki["pinb"] = inspektoraty.pozycje()
+    except Exception:
+        biblioteki["pinb"] = []
+    return biblioteki
+
+
 def _warianty_pozycji(szablon: szablony.Szablon) -> list[dict[str, Any]]:
     """Pozycje do tabelki „Formatki” na dole formularza — tylko te z wyborem.
 
@@ -706,14 +833,11 @@ def _konflikt_numeru(pole: Any, wpisany: str, poprawiany: Any,
                                   poza_katalogiem=wlasny_katalog)
 
 
-@app.get("/nowy/{identyfikator}", response_class=HTMLResponse)
-def formularz(request: Request, identyfikator: str, kopiuj: int | None = None,
-              edytuj: int | None = None):
-    szablon, odpowiedz = _szablon_albo_blad(request, identyfikator)
-    if odpowiedz is not None:
-        return odpowiedz
+def _wartosci_startowe(szablon: szablony.Szablon) -> dict[str, Any]:
+    """Wartości, z którymi pola stają w świeżym formularzu.
 
-    # wartości startowe; przy typie auto_numer "domyslnie" to wzorzec numeru, nie wartość
+    Przy typie auto_numer "domyslnie" to wzorzec numeru, a nie wartość (pułapka 5).
+    """
     wartosci: dict[str, Any] = {}
     for pole in szablon.pola:
         if pole.domyslne:                    # lista wielokrotnego wyboru z zaznaczeniami na start
@@ -723,6 +847,17 @@ def formularz(request: Request, identyfikator: str, kopiuj: int | None = None,
         wartosci[pole.klucz] = (date.today().isoformat()
                                 if pole.typ == "date" and pole.domyslnie == "dzisiaj"
                                 else pole.domyslnie)
+    return wartosci
+
+
+@app.get("/nowy/{identyfikator}", response_class=HTMLResponse)
+def formularz(request: Request, identyfikator: str, kopiuj: int | None = None,
+              edytuj: int | None = None):
+    szablon, odpowiedz = _szablon_albo_blad(request, identyfikator)
+    if odpowiedz is not None:
+        return odpowiedz
+
+    wartosci = _wartosci_startowe(szablon)
     # „Powiel” robi nowy operat z tymi samymi danymi, „Popraw” wraca do tego samego
     zrodlo = db.dokument(edytuj or kopiuj) if (edytuj or kopiuj) else None
     if (edytuj or kopiuj) and zrodlo is None:
@@ -760,7 +895,7 @@ def formularz(request: Request, identyfikator: str, kopiuj: int | None = None,
                   edytuj=edytuj, listy_dokumentow=_listy_dokumentow(szablon),
                   warianty_pozycji=_warianty_pozycji(szablon),
                   wybor_wariantow=wybor_wariantow,
-                  opisy_biblioteki=db.opisy_sprawozdania(),
+                  opisy_biblioteki=db.opisy_sprawozdania(), biblioteki=_biblioteki(),
                   notatka=(zrodlo["notatka"] or "") if zrodlo else "")
 
 
@@ -798,8 +933,9 @@ def _generuj(request: Request, identyfikator: str, edytuj: int | None, formularz
     notatka = str(formularz_danych.get("notatka") or "").strip()
 
     poprawiany = db.dokument(edytuj) if edytuj else None
+    nieobecne, nieobecne_karty = _nieobecne(szablon, dane, formularz_danych)
     zachowane = (_dane_wylaczonych(szablon, dane, formularz_danych,
-                                   json.loads(poprawiany["dane_json"] or "{}"))
+                                   json.loads(poprawiany["dane_json"] or "{}"), nieobecne)
                  if poprawiany else {})
     komunikat = None
     if edytuj and poprawiany is None:
@@ -812,16 +948,28 @@ def _generuj(request: Request, identyfikator: str, edytuj: int | None, formularz
                      "usunięty. Wpisane dane zostały tutaj; „Zapisz” założy go teraz "
                      "jako nowy operat, z kolejnym numerem.")
 
+    # Pola wyłączone, których przeglądarka nie przysłała, wracają do formularza po błędzie
+    # z wartością startową — jak w świeżym formularzu. Bez tego brat włączał sekcję
+    # (np. przełączał rodzaj pracy na inwentaryzację) i dostawał pustą datę zgłoszenia
+    # i pusty rodzaj zamierzenia. Wartość z poprzedniego wpisu (`zachowane`) wygrywa,
+    # a do zapisu i do dokumentu wartości startowe nie idą. To samo dla pól, których
+    # formularz nie miał wcale (zakładka sprzed aktualizacji) — wracają już w karcie.
+    pola = {pole.klucz: pole for pole in szablon.pola}
+    startowe = {klucz: wartosc for klucz, wartosc in _wartosci_startowe(szablon).items()
+                if (klucz in nieobecne or not _pole_aktywne(szablon, pola[klucz], dane))
+                and not _wyslane(formularz_danych, klucz)}
+
     # wspólne dla obu powrotów na formularz — po błędzie ma wrócić komplet, razem
     # z numerem operatu, wybranymi formatkami i notatką, żeby nic nie trzeba było
     # ustawiać drugi raz ani zgadywać, czy to nadal ta sama robota
-    powrot = dict(szablon=szablon, wartosci={**dane, **zachowane}, edytuj=edytuj,
+    powrot = dict(szablon=szablon, wartosci={**dane, **startowe, **zachowane}, edytuj=edytuj,
                   **_szczyt_formularza(szablon, poprawiany),
                   dzisiaj=date.today().isoformat(),
                   listy_dokumentow=_listy_dokumentow(szablon),
                   warianty_pozycji=_warianty_pozycji(szablon),
                   wybor_wariantow=wybor_wariantow, notatka=notatka,
-                  opisy_biblioteki=db.opisy_sprawozdania())
+                  opisy_biblioteki=db.opisy_sprawozdania(), biblioteki=_biblioteki(),
+                  wstawione=_wstawione(szablon, formularz_danych))
     if komunikat:
         return _widok(request, "formularz.html", **powrot, blad=komunikat)
 
@@ -1053,13 +1201,42 @@ def _generuj(request: Request, identyfikator: str, edytuj: int | None, formularz
     wybrane_szablony = [identyfikator
                         for pole in szablon.pola if pole.typ == "dokumenty"
                         for identyfikator in (dane.get(pole.klucz) or [])]
+    bez_karty: list[str] = []
     for pole in szablon.pola:
         if not pole.dokumenty:
             continue
+        # Lista wyboru (rodzaj pracy → oświadczenie do PINB) daje jeden napis, spis treści
+        # listę zaznaczeń. Napis przechodzony jak lista szedłby po literach i nie trafiał
+        # w żaden dokument — po cichu.
         zaznaczone = dane.get(pole.klucz) or []
-        wybrane_szablony += [pole.dokumenty[o] for o in zaznaczone if o in pole.dokumenty]
+        if isinstance(zaznaczone, str):
+            zaznaczone = [zaznaczone]
+        for opcja in zaznaczone:
+            if opcja not in pole.dokumenty:
+                continue
+            # karty tego dokumentu formularz nie miał (`_nieobecne`): pismo z samych pustych
+            # pól wyglądałoby na gotowe, więc nie powstaje, a strona mówi, co zrobić
+            (bez_karty if f"{pole.klucz}:{opcja}" in nieobecne_karty
+             else wybrane_szablony).append(pole.dokumenty[opcja])
     wypelnionych = 1                      # dokument główny już powstał
     aktualne = {plik.name}                # dokumenty tej rundy — reszta programowych to starocie
+    for identyfikator_pominietego in bez_karty:
+        nazwa_pliku = operaty.nazwa_dokumentu(str(identyfikator_pominietego))
+        try:
+            pominiety = szablony.szablon_po_id(str(identyfikator_pominietego))
+        except Exception:
+            pominiety = None
+        nazwa = pominiety.nazwa if pominiety is not None else str(identyfikator_pominietego)
+        poprzedni = (katalog / nazwa_pliku).is_file()
+        ostrzezenia.append(
+            f"Dokument „{nazwa}” "
+            + ("nie został poprawiony" if poprzedni else "nie powstał")
+            + ": formularz był otwarty jeszcze przed aktualizacją programu i nie miał karty "
+              "tego dokumentu"
+            + (", więc w katalogu zostaje jego poprzednia wersja" if poprzedni else "")
+            + ". Kliknij „Popraw”, uzupełnij kartę i zapisz jeszcze raz.")
+        # jak przy awarii: stary plik zostaje (sprzątanie odznaczonych by go skasowało)
+        aktualne.add(nazwa_pliku)
     for identyfikator_dodatkowego in wybrane_szablony:
         # Formatka dodatkowa, która się nie wczytuje (niedokończony `.docx`, błąd w `.json`),
         # to ostrzeżenie — jak każda inna awaria dokumentu dodatkowego. Czytana poza `try`
@@ -1120,9 +1297,33 @@ def _generuj(request: Request, identyfikator: str, edytuj: int | None, formularz
     # dołożone Eksploratorem zostają.
     if poprawiany:
         programowe = {operaty.nazwa_dokumentu(s["id"]) for s in szablony.lista_skrocona()}
+        poza_operatem = operaty.poza_operatem()
+        osobne_pdf = {pdf_pisma.lower() for _, pdf_pisma in poza_operatem.values()}
         for nazwa in operaty.usun_dokumenty_programu(katalog, programowe - aktualne):
+            if nazwa.lower() in osobne_pdf:
+                # PDF pisma, którego program nie zrobił albo który zmienił się po złożeniu
+                # (podpisana kopia, skan), albo otwarty w czytniku — został, a brat ma
+                # wiedzieć, że został
+                ostrzezenia.append(
+                    f"W katalogu operatu został „{nazwa}”. Pisma do tego operatu program "
+                    "teraz nie robi, ale tego pliku nie usunąłem: to nie jest PDF zrobiony "
+                    "przez program albo zmienił się po złożeniu (np. podpisana kopia albo "
+                    "skan), albo jest otwarty w czytniku PDF. Do złożonego operatu nie "
+                    "wejdzie — strona składania pokazuje go w ramce „Poza operatem”. Usuń "
+                    "go ręcznie, jeśli jest niepotrzebny.")
+                continue
             # albo otwarty w Wordzie brata, albo trzymany przez podgląd na Wordzie, który
             # stanął — po czasie oczekiwania tego nie odróżnimy
+            if nazwa.lower() in poza_operatem:
+                # pismo do urzędu do teczki nie wchodzi, ale „Złóż PDF” robi z niego
+                # osobny PDF, dopóki leży w katalogu
+                ostrzezenia.append(
+                    f"Nie udało się usunąć nieaktualnego pisma „{nazwa}” — jest otwarte "
+                    "w Wordzie albo program robi jeszcze jego podgląd. Zamknij je i usuń "
+                    "z katalogu operatu ręcznie (albo popraw operat jeszcze raz za kilka "
+                    "minut). Do złożonego operatu nie wejdzie, ale dopóki leży w katalogu, "
+                    "„Złóż PDF” robi z niego osobny PDF.")
+                continue
             ostrzezenia.append(
                 f"Nie udało się usunąć nieaktualnego pliku „{nazwa}” — jest otwarty w Wordzie "
                 "albo program robi jeszcze jego podgląd. Zamknij go i usuń z katalogu operatu "
@@ -1509,10 +1710,23 @@ def scal_katalog(request: Request, nazwa: str, blad: str | None = None,
     pozycje = [{"nazwa": p.name, "word": p.suffix.lower() != ".pdf", "obrot": kat}
                for p, kat in operaty.pliki_ulozone(katalog)]
     nazwa_pliku = operaty.nazwa_wyniku(katalog)
+    osobne = [{"nazwa": d["nazwa"], "docx": d["docx"].name, "pdf": d["pdf"].name,
+               "pdf_jest": d["pdf_jest"], "pdf_aktualny": d["pdf_aktualny"],
+               "pdf_cudzy": d["pdf_cudzy"], "pdf_nieczytelny": d["pdf_nieczytelny"],
+               "rada": d["rada"]}
+              for d in operaty.osobne(katalog)]
+    # PDF pisma, które zniknęło (zmiana rodzaju pracy), bywa PDF-em programu, a nie kopią
+    # brata — ramka nie może mu obiecywać, że „program jej nie zmienia”. Pliku, którego nie
+    # da się przeczytać, nie nazywa ani tak, ani tak, i nie daje do niego linku.
+    kopie = []
+    for nazwa_kopii in operaty.kopie_pism(katalog):
+        programu = operaty.pdf_programu(katalog, nazwa_kopii)
+        kopie.append({"nazwa": nazwa_kopii, "programu": programu is True,
+                      "nieczytelna": programu is None})
     return _widok(request, "scal_katalog.html", katalog=katalog.name,
                   opis=operaty.opis(katalog), pozycje=pozycje,
                   wynik=nazwa_pliku, wynik_gotowy=(katalog / nazwa_pliku).exists(),
-                  zlozono=zlozono, blad=blad)
+                  osobne=osobne, kopie=kopie, zlozono=zlozono, blad=blad)
 
 
 @app.get("/miniatura/{nazwa}/{plik}")
@@ -1535,8 +1749,36 @@ def miniatura(request: Request, nazwa: str, plik: str, obrot: int = 0):
                     headers={"Cache-Control": "no-store"})
 
 
+def _pdf_do_karty(request: Request, plik: Path) -> Response:
+    """PDF dla nowej karty przeglądarki: złożony operat, PDF pisma, kopia pisma.
+
+    `no-store`, jak miniatury: odpowiedź bez `Cache-Control`, a z `Last-Modified`,
+    Chrome i Edge trzymają jako „świeżą” przez 10% wieku pliku i drugi raz w ogóle nie
+    pytają serwera. Operat złożony przedwczoraj, poprawka, „Złóż PDF” i „Otwórz PDF”
+    pokazywały więc przez kilka godzin dawny PDF — a brat go drukował (sprawdzone na
+    Chrome 159).
+
+    Plik, którego nie da się przeczytać (czytnik z wyłącznym dostępem, OneDrive „tylko
+    online” bez sieci), daje polską stronę. `FileResponse` wysyła nagłówki, zanim otworzy
+    plik, więc karta dostawała „200” i zerwane połączenie, a czarne okno — angielski
+    ślad stosu.
+    """
+    try:
+        with open(plik, "rb"):
+            pass
+    except OSError:
+        return strona_bledu(
+            request, "Nie da się otworzyć tego PDF-a",
+            f"Pliku „{plik.name}” nie da się teraz przeczytać — jest pewnie otwarty "
+            "w czytniku PDF albo w innym programie, który nie pozwala go czytać. Zamknij "
+            "go i otwórz PDF jeszcze raz. Program pliku nie ruszał.", status=409)
+    return FileResponse(plik, filename=plik.name, media_type="application/pdf",
+                        content_disposition_type="inline",
+                        headers={"Cache-Control": "no-store"})
+
+
 @app.get("/scal/{nazwa}/wynik")
-def scal_wynik(nazwa: str):
+def scal_wynik(request: Request, nazwa: str):
     """Złożony PDF pod stałym adresem — stąd otwiera go nowa karta."""
     katalog = operaty.katalog_po_nazwie(nazwa)
     if katalog is None:
@@ -1546,8 +1788,26 @@ def scal_wynik(nazwa: str):
     plik = katalog / operaty.nazwa_wyniku(katalog)
     if not plik.exists():
         return RedirectResponse(f"/scal/{quote(nazwa)}", status_code=303)
-    return FileResponse(plik, filename=plik.name, media_type="application/pdf",
-                        content_disposition_type="inline")
+    return _pdf_do_karty(request, plik)
+
+
+@app.get("/scal/{nazwa}/osobny/{plik}")
+def scal_osobny(request: Request, nazwa: str, plik: str):
+    """Osobny PDF pisma poza operatem (np. oswiadczenie_PINB.pdf) albo kopia pisma, którą
+    trzyma brat (`operaty.kopie_pism`) — otwiera go nowa karta.
+
+    Podajemy wyłącznie te PDF-y, po samej nazwie: adres nie może posłużyć do wyciągnięcia
+    czegokolwiek innego z katalogu ani spoza niego.
+    """
+    katalog = operaty.katalog_po_nazwie(nazwa)
+    if katalog is None:
+        return _brak_katalogu(nazwa)
+    for dokument in operaty.osobne(katalog):
+        if dokument["pdf"].name == Path(plik).name and dokument["pdf_jest"]:
+            return _pdf_do_karty(request, dokument["pdf"])
+    if Path(plik).name in operaty.kopie_pism(katalog):
+        return _pdf_do_karty(request, katalog / Path(plik).name)
+    return RedirectResponse(f"/scal/{quote(nazwa)}", status_code=303)
 
 
 @app.post("/scal/{nazwa}")
@@ -1570,7 +1830,16 @@ def _scal(request: Request, nazwa: str, katalog: Path, formularz_danych: Any) ->
     kolejnosc = formularz_danych.getlist("plik")          # nazwy w kolejności ustawionej myszą
     dostepne = {p.name: p for p in operaty.pliki(katalog)}
 
-    def niepowodzenie(tresc: str):
+    # Pisma poza operatem (oświadczenie do PINB) dostają osobny PDF niezależnie od
+    # składania: kłopot z którymś kafelkiem operatu nie może zatrzymać pisma, które idzie
+    # do urzędu osobno. Robimy je **po** kafelkach — gdy Word stanął na operacie, pismo nie
+    # uruchamia go drugi raz (kolejne trzy minuty czekania i ten sam komunikat dwa razy).
+    def osobne_pdf(bez_konwersji: bool = False) -> list[str]:
+        return operaty.zrob_osobne_pdf(katalog, lambda blad: zapisz_blad(request, blad),
+                                       bez_konwersji=bez_konwersji)
+
+    def niepowodzenie(tresc: str, bez_konwersji: bool = False):
+        tresc = " ".join([tresc, *osobne_pdf(bez_konwersji)])
         return RedirectResponse(f"/scal/{quote(nazwa)}?blad={quote(tresc)}", status_code=303)
 
     wybrane: list[Path] = []
@@ -1590,7 +1859,7 @@ def _scal(request: Request, nazwa: str, katalog: Path, formularz_danych: Any) ->
         try:
             gotowy = operaty.jako_pdf(zrodlo)
         except pdf.BrakKonwertera as blad:
-            return niepowodzenie(str(blad))
+            return niepowodzenie(str(blad), bez_konwersji=True)
         except Exception as blad:
             zapisz_blad(request, blad)
             return niepowodzenie(
@@ -1629,11 +1898,13 @@ def _scal(request: Request, nazwa: str, katalog: Path, formularz_danych: Any) ->
     # zepsuty program. Wracamy więc na stronę układania z potwierdzeniem, a gotowy PDF
     # otwiera się w nowej karcie zwykłym linkiem — tego żadna przeglądarka nie blokuje.
     adres = f"/scal/{quote(nazwa)}?zlozono=1"
+    uwagi = osobne_pdf()
     if zniknely:
-        adres += "&blad=" + quote(
-            "Bez plików, których nie ma już w katalogu (pewnie zmieniona nazwa): "
-            + ", ".join(zniknely) + ". Sprawdź kafelki po odświeżeniu strony i złóż jeszcze raz, "
-            "jeśli miały wejść.")
+        uwagi.insert(0, "Bez plików, których nie ma już w katalogu (pewnie zmieniona nazwa): "
+                     + ", ".join(zniknely) + ". Sprawdź kafelki po odświeżeniu strony i złóż "
+                     "jeszcze raz, jeśli miały wejść.")
+    if uwagi:
+        adres += "&blad=" + quote(" ".join(uwagi))
     return RedirectResponse(adres, status_code=303)
 
 
@@ -1651,7 +1922,8 @@ def ustawienia_formularz(request: Request, komunikat: str | None = None,
                   motywy=wyglad.MOTYWY,
                   teryt_stan=teryt.stan(), rodzaje=szablony.lista_skrocona(),
                   wlasne_formatki=warianty.wszystkie(),
-                  opisy_sprawozdania=db.opisy_sprawozdania())
+                  opisy_sprawozdania=db.opisy_sprawozdania(),
+                  zamierzenia=db.zamierzenia(), inspektoraty_stan=inspektoraty.stan())
 
 
 # --- kolor programu ----------------------------------------------------------
@@ -1721,6 +1993,41 @@ async def usun_opis(request: Request):
     db.usun_opis_sprawozdania(opis_id)
     return RedirectResponse(
         "/ustawienia?komunikat=" + quote("Opis usunięty.") + "#opisy", status_code=303)
+
+
+# --- rodzaje zamierzeń budowlanych (oświadczenie do PINB) --------------------
+
+@app.post("/ustawienia/zamierzenia")
+async def dodaj_zamierzenie(request: Request):
+    """Dokłada gotowy rodzaj zamierzenia. Pustego nie zapisujemy — nic by nie wstawił —
+    a takiego, który już jest, nie dublujemy: dwie identyczne pozycje na liście
+    wyglądałyby na błąd."""
+    formularz_danych = await request.form()
+    wpis = " ".join(str(formularz_danych.get("tekst") or "").split())
+    if not wpis:
+        return RedirectResponse(
+            "/ustawienia?blad=" + quote("Wpisz rodzaj zamierzenia — pustego nie zapiszę.")
+            + "#zamierzenia", status_code=303)
+    if wpis in {w["tekst"] for w in db.zamierzenia()}:
+        return RedirectResponse(
+            "/ustawienia?komunikat=" + quote(f"„{wpis}” już jest na liście.") + "#zamierzenia",
+            status_code=303)
+    db.dodaj_zamierzenie(wpis)
+    return RedirectResponse(
+        "/ustawienia?komunikat=" + quote(f"Rodzaj „{wpis}” zapisany.") + "#zamierzenia",
+        status_code=303)
+
+
+@app.post("/ustawienia/zamierzenia/usun")
+async def usun_zamierzenie(request: Request):
+    formularz_danych = await request.form()
+    try:
+        zamierzenie_id = int(str(formularz_danych.get("zamierzenie") or ""))
+    except ValueError:
+        return RedirectResponse("/ustawienia#zamierzenia", status_code=303)
+    db.usun_zamierzenie(zamierzenie_id)
+    return RedirectResponse(
+        "/ustawienia?komunikat=" + quote("Rodzaj usunięty.") + "#zamierzenia", status_code=303)
 
 
 # --- własne formatki ---------------------------------------------------------
@@ -1830,6 +2137,24 @@ def teryt_aktualizuj(request: Request):
                                         "Szczegóły zapisały się w dane\\bledy.log."),
             status_code=303)
     return RedirectResponse(f"/ustawienia?komunikat={quote(komunikat)}", status_code=303)
+
+
+@app.post("/inspektoraty/aktualizuj")
+def inspektoraty_aktualizuj(request: Request):
+    """Startuje pobieranie listy inspektoratów nadzoru budowlanego — 47 MB, więc w tle."""
+    ruszylo = inspektoraty.uruchom_aktualizacje(lambda blad: zapisz_blad(request, blad))
+    return JSONResponse({"ruszylo": ruszylo, "postep": inspektoraty.postep()})
+
+
+@app.get("/inspektoraty/postep")
+def inspektoraty_postep():
+    return JSONResponse(inspektoraty.postep())
+
+
+@app.post("/inspektoraty/przerwij")
+def inspektoraty_przerwij():
+    inspektoraty.przerwij()
+    return JSONResponse({"postep": inspektoraty.postep()})
 
 
 @app.post("/teryt/obreby-wszystkie")

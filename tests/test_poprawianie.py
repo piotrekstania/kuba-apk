@@ -11,8 +11,11 @@ from __future__ import annotations
 import json
 import re
 import zipfile
+from datetime import date
 
-from app import db, main
+import pytest
+
+from app import db, main, operaty, szablony
 from test_trasy import FORMULARZ, OPIS_OPERATU   # tests/ nie jest pakietem
 
 OPIS = {
@@ -128,6 +131,115 @@ def test_formularz_po_bledzie_ma_dane_wylaczonej_sekcji(klient):
     assert _wartosc_pola(strona, "opis_prac") == "Pomiar"
 
 
+OPIS_STARTOWE = {
+    **OPIS_OPERATU,
+    "pola": OPIS_OPERATU["pola"] + [
+        {"klucz": "sprawozdanie", "typ": "checkbox", "etykieta": "Sprawozdanie"},
+        {"klucz": "metoda", "etykieta": "Metoda", "domyslnie": "GNSS",
+         "aktywne_gdy": "sprawozdanie"},
+        {"klucz": "data_odbioru", "typ": "date", "etykieta": "Data odbioru",
+         "domyslnie": "dzisiaj", "aktywne_gdy": "sprawozdanie"},
+        {"klucz": "bazy", "typ": "wybor_wielokrotny", "opcje": ["BDOT500", "GESUT"],
+         "domyslne": ["GESUT"], "aktywne_gdy": "sprawozdanie"},
+    ]}
+
+
+@pytest.mark.parametrize("poprawka", [False, True], ids=["nowy", "poprawka"])
+def test_formularz_po_bledzie_ma_wartosci_startowe_wylaczonej_sekcji(klient, poprawka):
+    """Wyłączonych pól przeglądarka nie wysyła, więc po „Uzupełnij wymagane pola”
+    formularz wracał bez ich wartości startowych: brat włączał potem sekcję i dostawał
+    puste pola tam, gdzie świeży formularz ma „GNSS” i dzisiejszą datę (w oświadczeniu
+    do PINB — datę zgłoszenia i „Budynek mieszkalny jednorodzinny”)."""
+    klient.srodowisko.dodaj_szablon("spis_tresci_wzor", AKAPITY, opis=OPIS_STARTOWE)
+    adres = "/generuj/spis_tresci_wzor"
+    if poprawka:                     # operat zapisany z wyłączoną sekcją, teraz „Popraw”
+        klient.post(adres, follow_redirects=False, data=FORMULARZ)
+        adres += f"?edytuj={db.dokumenty()[0]['id']}"
+
+    strona = klient.post(adres, data={**FORMULARZ, "pole__nr_roboty": ""}).text
+
+    assert "Uzupełnij wymagane pola" in strona
+    assert _wartosc_pola(strona, "metoda") == "GNSS"
+    assert _wartosc_pola(strona, "data_odbioru") == date.today().isoformat()
+    if not poprawka:
+        # przy poprawce lista wraca taka, jak zapisana (pusta) — jak w samym „Popraw”
+        assert re.search(r'name="pole__bazy" value="GESUT"\s+checked', strona)
+        assert not re.search(r'name="pole__bazy" value="BDOT500"\s+checked', strona)
+
+
+@pytest.mark.parametrize("przelacznik", [{"pole__sprawozdanie": "on"}, {}],
+                         ids=["sekcja_wlaczona", "przegladarka_bez_skryptow"])
+def test_wartosc_startowa_nie_zastepuje_tego_co_przyszlo(klient, przelacznik):
+    """Wartość startowa wraca tylko w pole, którego przeglądarka nie przysłała. Pole
+    wyczyszczone przez brata wraca puste — tak, jak je zostawił; także przy sekcji, która
+    dla serwera jest wyłączona, ale przyszła (przeglądarka bez skryptów niczego nie
+    wyszarza)."""
+    klient.srodowisko.dodaj_szablon("spis_tresci_wzor", AKAPITY, opis=OPIS_STARTOWE)
+
+    strona = klient.post("/generuj/spis_tresci_wzor", data={
+        **FORMULARZ, "pole__nr_roboty": "", **przelacznik, "pole__metoda": "",
+        "pole__data_odbioru": ""}).text
+
+    assert "Uzupełnij wymagane pola" in strona
+    assert _wartosc_pola(strona, "metoda") == ""
+    assert _wartosc_pola(strona, "data_odbioru") == ""
+    if przelacznik:
+        # Odznaczone pola wyboru nie przychodzą wcale, tak samo jak wyłączone — więc
+        # o liście rozstrzyga tylko to, czy sekcja jest włączona (jak przy `zachowane`).
+        assert not re.search(r'name="pole__bazy" value="GESUT"\s+checked', strona)
+
+
+def test_zachowana_wartosc_wygrywa_z_wartoscia_startowa(klient):
+    """Sekcja wyłączona przy „Popraw”: po błędzie wraca to, co brat wpisał kiedyś
+    (tachimetr), a nie wartość startowa ze świeżego formularza (GNSS)."""
+    klient.srodowisko.dodaj_szablon("spis_tresci_wzor", AKAPITY, opis=OPIS_STARTOWE)
+    klient.post("/generuj/spis_tresci_wzor", follow_redirects=False, data={
+        **FORMULARZ, "pole__sprawozdanie": "on", "pole__metoda": "Tachimetr",
+        "pole__data_odbioru": "2026-03-02", "pole__bazy": "BDOT500"})
+    wpis = db.dokumenty()[0]
+
+    strona = klient.post(f"/generuj/spis_tresci_wzor?edytuj={wpis['id']}",
+                         data={**FORMULARZ, "pole__nr_roboty": ""}).text
+
+    assert "Uzupełnij wymagane pola" in strona
+    assert _wartosc_pola(strona, "metoda") == "Tachimetr"
+    assert _wartosc_pola(strona, "data_odbioru") == "2026-03-02"
+    assert re.search(r'name="pole__bazy" value="BDOT500"\s+checked', strona)
+    assert not re.search(r'name="pole__bazy" value="GESUT"\s+checked', strona)
+
+
+def test_wartosci_startowe_nie_wchodza_do_zapisu(klient):
+    """Wartości startowe wracają tylko do formularza po błędzie — w zapisanym operacie
+    wyłączonej sekcji zostaje to, co przyszło (nowy operat niczego nie zachowuje)."""
+    klient.srodowisko.dodaj_szablon("spis_tresci_wzor", AKAPITY + ["Metoda: {{ metoda }}"],
+                                    opis=OPIS_STARTOWE)
+
+    klient.post("/generuj/spis_tresci_wzor", follow_redirects=False, data=FORMULARZ)
+
+    wpis = db.dokumenty()[0]
+    zapisane = json.loads(db.dokument(wpis["id"])["dane_json"])
+    assert "metoda" not in zapisane and "data_odbioru" not in zapisane
+    assert "GNSS" not in _tekst(klient, wpis)
+
+
+def test_wartosci_startowe_nie_wchodza_do_zapisu_przy_poprawce(klient):
+    """To samo przy „Popraw”: sekcja wyłączona od początku dostaje wartości startowe tylko
+    w formularzu po błędzie. Zapisane przy operacie wyglądałyby jak wpisane przez brata —
+    i zostałyby z nim na zawsze, bo wyłączonych pól przeglądarka nie wysyła."""
+    klient.srodowisko.dodaj_szablon("spis_tresci_wzor", AKAPITY + ["Metoda: {{ metoda }}"],
+                                    opis=OPIS_STARTOWE)
+    klient.post("/generuj/spis_tresci_wzor", follow_redirects=False, data=FORMULARZ)
+    wpis = db.dokumenty()[0]
+
+    klient.post(f"/generuj/spis_tresci_wzor?edytuj={wpis['id']}", follow_redirects=False,
+                data=FORMULARZ)
+
+    zapisane = json.loads(db.dokument(wpis["id"])["dane_json"])
+    assert "metoda" not in zapisane and "data_odbioru" not in zapisane
+    opis = operaty.opis(klient.srodowisko.wyniki / wpis["katalog"])
+    assert "metoda" not in opis["dane"] and "data_odbioru" not in opis["dane"]
+
+
 def test_strona_operatu_nie_pokazuje_danych_wylaczonej_sekcji(klient):
     """Zachowane dane nie wchodzą do dokumentu, więc strona operatu, która mówi, co w nim
     jest, też ich nie pokazuje — inaczej brat szukałby w dokumencie opisu, którego tam nie ma."""
@@ -187,6 +299,87 @@ def test_pole_aktywne_czyta_przelaczniki_jak_przegladarka():
     assert not main._pole_aktywne(szablon, zawsze, {"spis": ["Mapa"]})
     obcy = szablony.Pole(klucz="o", etykieta="o", aktywne_gdy="nie_ma_takiego")
     assert main._pole_aktywne(szablon, obcy, {})
+
+
+def test_karta_nieobecna_tylko_po_polach_ktore_przegladarka_wysyla_zawsze():
+    """Karta dokumentu jest nieobecna (zakładka sprzed aktualizacji), gdy przeglądarka nie
+    przysłała żadnego z jej pól, które wysyła zawsze — wtedy nieobecna jest cała, razem
+    z polem wyboru. Karta bez takich pól (same sekcje wykazów albo pola z ustawień, których
+    formularz nie rysuje) nie ma po czym się rozpoznać i nieobecna nie jest nigdy: inaczej
+    wykaz z wypełnionymi kartami nie powstawałby przy żadnym zapisie."""
+    karta = "spis:Pismo"
+    pola = [
+        szablony.Pole(klucz="spis", etykieta="spis", typ="wybor_wielokrotny",
+                      opcje=["Pismo", "Wykaz", "Stałe"],
+                      dokumenty={"Pismo": "pismo", "Wykaz": "wykaz", "Stałe": "stale"}),
+        szablony.Pole(klucz="data", etykieta="data", typ="date", aktywne_gdy=karta),
+        szablony.Pole(klucz="adres", etykieta="adres", typ="textarea", aktywne_gdy=karta),
+        szablony.Pole(klucz="wybor", etykieta="wybor", typ="radio", aktywne_gdy=karta),
+        szablony.Pole(klucz="pieczatka", etykieta="p", zrodlo="ustawienia", aktywne_gdy=karta),
+        szablony.Pole(klucz="wykazy", etykieta="w", typ="sekcje", aktywne_gdy="spis:Wykaz"),
+        szablony.Pole(klucz="firma", etykieta="f", zrodlo="ustawienia", aktywne_gdy="spis:Stałe"),
+    ]
+    szablon = szablony.Szablon(id="x", plik=None, nazwa="x", pola=pola)
+    dane = {"spis": ["Pismo", "Wykaz", "Stałe"]}
+
+    assert main._nieobecne(szablon, dane, {"pole__spis": "Pismo"}) == (
+        {"data", "adres", "wybor"}, {karta})
+    # karta była — choćby pusta
+    assert main._nieobecne(szablon, dane, {"pole__spis": "Pismo", "pole__data": "",
+                                           "pole__adres": ""}) == (set(), set())
+    # wyłączona karta to nie brak karty
+    assert main._nieobecne(szablon, {"spis": []}, {}) == (set(), set())
+
+
+def test_pole_wlaczane_lista_dokumentow_nie_uchodzi_za_nieobecne():
+    """Pozycja listy „dokumenty” też włącza pola, ale czy skrypt formularza je wyszarzył,
+    zależy od szablonów — `_pole_aktywne` nie zgaduje i mówi „włączone”. Dla `_nieobecne`
+    to za mało: pole wyszarzone odznaczonym dokumentem nie przychodzi, więc uchodziło za
+    nieobecne (zakładka sprzed aktualizacji) i jego dawna treść zostawała w historii."""
+    dokumenty = szablony.Pole(klucz="dokumenty", etykieta="d", typ="dokumenty")
+    uwagi = szablony.Pole(klucz="uwagi_pisma", etykieta="u", aktywne_gdy="dokumenty:pismo_wzor")
+    # zależne od zależnego — łańcuch też przechodzi przez listę „dokumenty”
+    dalej = szablony.Pole(klucz="dalej", etykieta="d", aktywne_gdy="przelacznik")
+    przelacznik = szablony.Pole(klucz="przelacznik", etykieta="p", typ="checkbox",
+                                aktywne_gdy="dokumenty:pismo_wzor")
+    zwykle = szablony.Pole(klucz="zwykle", etykieta="z")
+    szablon = szablony.Szablon(id="x", plik=None, nazwa="x",
+                               pola=[dokumenty, uwagi, przelacznik, dalej, zwykle])
+
+    assert main._nieobecne(szablon, {"dokumenty": [], "przelacznik": True}, {}) == (
+        {"zwykle"}, set())
+
+
+OPIS_Z_PISMEM = {
+    **OPIS_OPERATU,
+    "pola": OPIS_OPERATU["pola"] + [
+        {"klucz": "dokumenty", "typ": "dokumenty", "etykieta": "Wygeneruj też"},
+        {"klucz": "uwagi_pisma", "etykieta": "Uwagi do pisma",
+         "aktywne_gdy": "dokumenty:pismo_wzor"},
+    ]}
+
+
+def test_dane_pola_wylaczonego_odznaczonym_dokumentem_nie_zostaja(klient):
+    """Jak dawniej (przed `_nieobecne`): dokument odznaczony na liście „dokumenty” zabiera
+    ze sobą dane pól, które włączał — nie zostają w historii i strona operatu ich nie
+    pokazuje, skoro dokumentu już nie ma. Serwer nie wie na pewno, czy formularz je
+    wyszarzył, więc niczego tu nie zachowuje."""
+    klient.srodowisko.dodaj_szablon("spis_tresci_wzor", ["Robota: {{ nr_roboty }}"],
+                                    opis=OPIS_Z_PISMEM)
+    klient.srodowisko.dodaj_szablon("pismo_wzor", ["Uwagi: {{ uwagi_pisma }}"])
+    klient.post("/generuj/spis_tresci_wzor", follow_redirects=False,
+                data={**FORMULARZ, "pole__dokumenty": "pismo_wzor",
+                      "pole__uwagi_pisma": "Uwaga do pisma"})
+    wpis = db.dokumenty()[0]
+    assert (klient.srodowisko.wyniki / wpis["katalog"] / "pismo.docx").is_file()
+
+    # „Popraw”: pismo odznaczone, więc skrypt wyszarza uwagi i przeglądarka ich nie wysyła
+    odpowiedz = klient.post(f"/generuj/spis_tresci_wzor?edytuj={wpis['id']}",
+                            follow_redirects=False, data=FORMULARZ)
+
+    assert odpowiedz.status_code == 303
+    assert "uwagi_pisma" not in json.loads(db.dokument(wpis["id"])["dane_json"])
+    assert "Uwaga do pisma" not in klient.get(f"/dokument/{wpis['id']}").text
 
 
 def test_pole_aktywne_nie_zgaduje_tego_czego_przegladarka_nie_wylacza():

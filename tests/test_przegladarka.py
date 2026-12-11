@@ -450,3 +450,543 @@ def test_rogi_nie_ostrzeja_w_trakcie_zmiany_ksztaltu(klient, tmp_path):
         assert not ostre, f"{adres}: rogi ostrzeją w trakcie animacji: {ostre}"
         nie_pastylki = [nazwa for nazwa, jest in wynik["pastylki"] if not jest]
         assert not nie_pastylki, f"{adres}: przestały być pastylkami: {nie_pastylki}"
+
+
+# --- oświadczenie do PINB: karta włączana rodzajem pracy, adresat z powiatu działki ------
+
+INSPEKTORATY = [
+    {"nazwa": "Pszczyna — PINB w Pszczynie", "grupa": "śląskie", "powiaty": "2410",
+     "tekst": "Powiatowy Inspektorat Nadzoru Budowlanego w Pszczynie\nul. 3 Maja 10\n"
+              "43-200 Pszczyna"},
+    {"nazwa": "Tychy — PINB w Tychach", "grupa": "śląskie", "powiaty": "2477",
+     "tekst": "Powiatowy Inspektorat Nadzoru Budowlanego w Tychach\nul. Grota-Roweckiego 42\n"
+              "43-100 Tychy"},
+    {"nazwa": "Bieruń — PINB w Bieruniu", "grupa": "śląskie", "powiaty": "2414",
+     "tekst": "Powiatowy Inspektorat Nadzoru Budowlanego w Bieruniu\nul. Przykładowa 1\n"
+              "43-150 Bieruń"},
+]
+
+
+def _formatki_pinb(klient, monkeypatch):
+    from test_oswiadczenie_pinb import FORMATKI, KORZEN
+
+    from app import main
+    for nazwa in FORMATKI:
+        shutil.copy(KORZEN / "szablony" / nazwa, klient.srodowisko.szablony / nazwa)
+    monkeypatch.setattr(main.inspektoraty, "pozycje", lambda: INSPEKTORATY)
+
+
+KARTA_PINB = """
+  const rodzaj = document.querySelector('select[name="pole__rodzaj_pracy"]');
+  const pole = document.getElementById('p_pinb_data');
+  const zmien = wartosc => {
+    rodzaj.value = wartosc;
+    rodzaj.dispatchEvent(new Event('change', {bubbles: true}));
+    return pole.disabled;
+  };
+  return {przed: pole.disabled,
+          inwentaryzacja: zmien('Geodezyjna inwentaryzacja powykonawcza obiektów budowlanych'),
+          mapa: zmien('Sporządzenie mapy do celów projektowych'),
+          zgodnosc: document.querySelector('input[name="pole__pinb_zgodnosc"]:checked').value};
+"""
+
+
+def test_rodzaj_pracy_wlacza_i_wylacza_karte_pinb(klient, tmp_path, monkeypatch):
+    """Skrypt formularza dotąd znał tylko pola wyboru jako włączniki; lista wyboru
+    (rodzaj pracy) nie włączała niczego i karta zostawała szara na zawsze."""
+    _formatki_pinb(klient, monkeypatch)
+
+    wynik = _zmierz(tmp_path, klient.get("/nowy/spis_tresci_wzor").text, KARTA_PINB)
+
+    assert wynik == {"przed": True, "inwentaryzacja": False, "mapa": True,
+                     "zgodnosc": "zgodnie"}
+
+
+ADRESAT_PINB = """
+  const adresat = document.getElementById('p_pinb_adresat');
+  const lista = document.getElementById('b_pinb_adresat');
+  const powiat = document.querySelector('select[data-poziom="powiat"]');
+  const naStart = {adresat: adresat.value, lista: lista.value};
+  // brat wybiera w „Położeniu” inny powiat (lista powiatów jest tu pusta — bez serwera)
+  powiat.disabled = false;
+  powiat.add(new Option('pszczyński', '2410', true, true));
+  powiat.dispatchEvent(new Event('change', {bubbles: true}));
+  return {naStart, poZmianie: adresat.value};
+"""
+
+
+TYCHY, PSZCZYNA, BIERUN = (INSPEKTORATY[1]["tekst"], INSPEKTORATY[0]["tekst"],
+                           INSPEKTORATY[2]["tekst"])
+
+
+@pytest.mark.parametrize("wejscie", ["edytuj", "kopiuj"])
+@pytest.mark.parametrize("zapisany, po_zmianie", [
+    ("", PSZCZYNA),
+    # wstawiony przez program dla powiatu tego operatu — idzie za powiatem, także po
+    # „Popraw” i „Powiel”, choć skrypt nie pamięta już, że to on go wstawił
+    (TYCHY, PSZCZYNA),
+    # inny urząd z listy, wybrany świadomie — zostaje, jak wpisany ręcznie
+    (BIERUN, BIERUN),
+    ("Inspektorat wpisany ręcznie", "Inspektorat wpisany ręcznie"),
+], ids=["puste", "wstawiony_z_listy", "inny_z_listy", "wpisany_recznie"])
+def test_adresat_dobiera_sie_z_powiatu_dzialki(klient, tmp_path, monkeypatch, wejscie,
+                                               zapisany, po_zmianie):
+    """Puste pole adresata wypełnia się inspektoratem z powiatu działki i idzie za
+    zmianą powiatu; wpisanego ręcznie nie ruszamy nigdy."""
+    from test_oswiadczenie_pinb import _formularz
+
+    _formatki_pinb(klient, monkeypatch)
+    # przeglądarka wysyła wielolinijkowe pole z „\r\n”
+    klient.post("/generuj/spis_tresci_wzor", follow_redirects=False,
+                data=_formularz(pinb_adresat=zapisany.replace("\n", "\r\n")))
+    wpis = db.dokumenty()[0]
+
+    wynik = _zmierz(tmp_path, klient.get(f"/nowy/spis_tresci_wzor?{wejscie}={wpis['id']}").text,
+                    ADRESAT_PINB)
+
+    na_start = zapisany or TYCHY
+    assert wynik == {"naStart": {"adresat": na_start, "lista": TYCHY}, "poZmianie": po_zmianie}
+
+
+KROKI_PINB = """
+  const adresat = document.getElementById('p_pinb_adresat');
+  const lista = document.getElementById('b_pinb_adresat');
+  const rodzaj = document.querySelector('select[name="pole__rodzaj_pracy"]');
+  const powiat = document.querySelector('select[data-poziom="powiat"]');
+  const stan = () => ({adresat: adresat.value, lista: lista.value});
+  const ustawRodzaj = wartosc => {
+    rodzaj.value = wartosc;
+    rodzaj.dispatchEvent(new Event('change', {bubbles: true}));
+  };
+  const ustawPowiat = (nazwa, kod) => {   // lista powiatów jest tu pusta — bez serwera TERYT
+    powiat.disabled = false;
+    powiat.add(new Option(nazwa, kod, true, true));
+    powiat.dispatchEvent(new Event('change', {bubbles: true}));
+  };
+"""
+
+
+# „Zapisz” zbiera to, co przeglądarka naprawdę wysyła: bez pól wyłączonych, z ukrytymi
+# (pułapka 13a — formularz zbudowany z ręki sprawdzałby coś innego)
+FORMDATA = "return [...new FormData(document.getElementById('operat')).entries()];"
+PSZCZYNA_TERYT = dict(polozenie__wojewodztwo="24", polozenie__powiat="2410",
+                      polozenie__gmina="241005_4", polozenie__obreb="241005_4.0001")
+
+
+def _wyslij_jak_przegladarka(klient, adres: str, wpisy, **nadpisz):
+    """POST z wpisów `FormData`. Listy TERYT-u są bez serwera puste, więc „Położenie”
+    (i to, co test celowo psuje) podmieniamy przez `nadpisz`."""
+    dane: dict[str, list[str]] = {}
+    for klucz, wartosc in wpisy:
+        dane.setdefault(klucz, []).append(wartosc)
+    for klucz, wartosc in nadpisz.items():
+        dane[f"pole__{klucz}"] = [wartosc]
+    return klient.post(adres, data=dane, follow_redirects=False)
+
+
+@pytest.mark.parametrize("powiat", ["2477", ""], ids=["z_powiatem", "bez_powiatu"])
+def test_adresat_po_zmianie_powiatu_w_wyszarzonej_karcie(klient, tmp_path, monkeypatch,
+                                                         powiat):
+    """„Popraw”: rodzaj pracy zmieniony (karta PINB szara) i powiat działki na pszczyński.
+    Przy następnym „Popraw” z powrotem na inwentaryzację w piśmie stał urząd z Tychów:
+    podpowiedź dla nowego powiatu powstała tylko w wyszarzonym polu, którego przeglądarka
+    nie wysłała, a zapisany dawny adresat uchodził już za wybrany świadomie. Także przy
+    operacie zapisanym bez powiatu (samo województwo): serwer zgadywał podpowiedź z powiatu
+    zapisanego przy operacie, więc tu nie miał z czego — mówi mu to dopiero ukryte pole
+    skryptu, które stoi poza kartą i przychodzi zawsze."""
+    from test_oswiadczenie_pinb import INWENTARYZACJA, MAPA, _formularz
+
+    _formatki_pinb(klient, monkeypatch)
+    polozenie = {} if powiat else dict(polozenie__powiat="", polozenie__gmina="",
+                                       polozenie__obreb="")
+    klient.post("/generuj/spis_tresci_wzor", follow_redirects=False,
+                data=_formularz(pinb_adresat=TYCHY.replace("\n", "\r\n"), **polozenie))
+    wpis = db.dokumenty()[0]
+    adres = f"/nowy/spis_tresci_wzor?edytuj={wpis['id']}"
+    wpisy = _zmierz(tmp_path, klient.get(adres).text, KROKI_PINB + f"""
+      ustawRodzaj({json.dumps(MAPA)});
+      ustawPowiat('pszczyński', '2410');
+      {FORMDATA}""")
+    assert not any(klucz == "pole__pinb_adresat" for klucz, _ in wpisy)   # karta szara
+    _wyslij_jak_przegladarka(klient, f"/generuj/spis_tresci_wzor?edytuj={wpis['id']}",
+                             wpisy, **PSZCZYNA_TERYT)
+
+    wynik = _zmierz(tmp_path, klient.get(adres).text, KROKI_PINB + f"""
+      ustawRodzaj({json.dumps(INWENTARYZACJA)});
+      const poWlaczeniu = stan();
+      ustawPowiat('bieruńsko-lędziński', '2414');
+      return {{poWlaczeniu, poZmianiePowiatu: stan()}};""")
+
+    assert wynik == {"poWlaczeniu": {"adresat": PSZCZYNA, "lista": PSZCZYNA},
+                     "poZmianiePowiatu": {"adresat": BIERUN, "lista": BIERUN}}
+
+
+@pytest.mark.parametrize("zmiana, po_wyborze", [
+    ("", PSZCZYNA),
+    ("adresat.value = 'Inspektorat wpisany ręcznie';"
+     " adresat.dispatchEvent(new Event('input', {bubbles: true}));",
+     "Inspektorat wpisany ręcznie"),
+    # inny urząd wybrany na liście i wstawiony „Załaduj” — świadomy wybór, jak wpisany
+    (f"lista.value = {json.dumps(BIERUN)}; window.confirm = () => true;"
+     " document.querySelector('button[data-wklej=\"p_pinb_adresat\"]').click();", BIERUN),
+], ids=["z_listy", "wpisany_recznie", "wybrany_swiadomie"])
+def test_adresat_po_bledzie_bez_powiatu_idzie_za_powiatem(klient, tmp_path, monkeypatch,
+                                                          zmiana, po_wyborze):
+    """Brat zmienia województwo (powiat się czyści, podpowiedziany adresat zostaje),
+    zapisuje bez numeru roboty i dostaje formularz z błędem. Powiatu na stronie nie ma,
+    więc skrypt nie poznawał już, że adresat to jego podpowiedź — po wybraniu powiatu
+    w piśmie zostawał urząd z Tychów. Zgadywanie „adres równy pozycji z listy to
+    podpowiedź” brało za nią z kolei urząd wybrany świadomie: Bieruń wstawiony „Załaduj”
+    znikał przy pierwszym wyborze powiatu. Co skrypt wstawił, wraca teraz z wysyłki."""
+    from test_oswiadczenie_pinb import INWENTARYZACJA
+
+    _formatki_pinb(klient, monkeypatch)
+    wpisy = _zmierz(tmp_path, klient.get("/nowy/spis_tresci_wzor").text, KROKI_PINB + f"""
+      ustawRodzaj({json.dumps(INWENTARYZACJA)});
+      ustawPowiat('Tychy', '2477');
+      {zmiana}
+      {FORMDATA}""")
+    przed = dict(wpisy)["pole__pinb_adresat"]
+    odpowiedz = _wyslij_jak_przegladarka(
+        klient, "/generuj/spis_tresci_wzor", wpisy, nr_roboty="",
+        polozenie__wojewodztwo="12", polozenie__powiat="", polozenie__gmina="",
+        polozenie__obreb="")
+    assert odpowiedz.status_code == 200 and "Uzupełnij wymagane pola" in odpowiedz.text
+
+    wynik = _zmierz(tmp_path, odpowiedz.text, KROKI_PINB + """
+      const naStart = stan();
+      ustawPowiat('pszczyński', '2410');
+      return {naStart: naStart.adresat, poWyborze: stan()};""")
+
+    assert wynik == {"naStart": przed, "poWyborze": {"adresat": po_wyborze,
+                                                     "lista": PSZCZYNA}}
+
+
+def test_adres_wpisany_po_podpowiedzi_w_wyszarzonej_karcie_nie_kasuje_zapisanego(
+        klient, tmp_path, monkeypatch):
+    """Ukryte pole niesie podpowiedź tylko wtedy, gdy nadal stoi w polu. Brat czyści przy
+    „Popraw” swój adres (skrypt wstawia urząd powiatu), wpisuje inny i dopiero potem
+    zmienia rodzaj pracy: wyszarzone pole pokazuje jego tekst, nie podpowiedź — zapisany
+    adres zostaje, jak przy każdej wyłączonej karcie, zamiast zniknąć jako podpowiedź."""
+    from test_oswiadczenie_pinb import MAPA, _formularz
+
+    _formatki_pinb(klient, monkeypatch)
+    klient.post("/generuj/spis_tresci_wzor", follow_redirects=False,
+                data=_formularz(pinb_adresat="Inspektorat wpisany ręcznie"))
+    wpis = db.dokumenty()[0]
+    wpisy = _zmierz(tmp_path, klient.get(f"/nowy/spis_tresci_wzor?edytuj={wpis['id']}").text,
+                    KROKI_PINB + f"""
+      const pisz = tekst => {{
+        adresat.value = tekst;
+        adresat.dispatchEvent(new Event('input', {{bubbles: true}}));
+      }};
+      pisz('');
+      ustawPowiat('pszczyński', '2410');      // puste pole — skrypt wstawia urząd powiatu
+      pisz('Inny adres wpisany ręcznie');
+      ustawRodzaj({json.dumps(MAPA)});
+      {FORMDATA}""")
+    _wyslij_jak_przegladarka(klient, f"/generuj/spis_tresci_wzor?edytuj={wpis['id']}",
+                             wpisy, **PSZCZYNA_TERYT)
+
+    zapisane = json.loads(db.dokument(wpis["id"])["dane_json"])
+    assert zapisane["pinb_adresat"] == "Inspektorat wpisany ręcznie"
+
+
+def test_wyczyszczony_powiat_nie_przywraca_urzedu_zapisanego_powiatu(klient, tmp_path,
+                                                                     monkeypatch):
+    """„Popraw” operatu z Tychów: brat wybiera powiat pszczyński (adresat idzie za nim),
+    a potem „— wybierz —”. Skrypt brał wtedy powiat zapisany przy operacie i wstawiał
+    z powrotem urząd z Tychów, jakby pola powiatu nikt nie ruszał."""
+    from test_oswiadczenie_pinb import _formularz
+
+    _formatki_pinb(klient, monkeypatch)
+    klient.post("/generuj/spis_tresci_wzor", follow_redirects=False,
+                data=_formularz(pinb_adresat=TYCHY.replace("\n", "\r\n")))
+    wpis = db.dokumenty()[0]
+
+    wynik = _zmierz(tmp_path, klient.get(f"/nowy/spis_tresci_wzor?edytuj={wpis['id']}").text,
+                    KROKI_PINB + """
+      ustawPowiat('pszczyński', '2410');
+      const poWyborze = stan();
+      powiat.value = '';
+      powiat.dispatchEvent(new Event('change', {bubbles: true}));
+      return {poWyborze, poWyczyszczeniu: stan()};""")
+
+    assert wynik == {"poWyborze": {"adresat": PSZCZYNA, "lista": PSZCZYNA},
+                     "poWyczyszczeniu": {"adresat": PSZCZYNA, "lista": PSZCZYNA}}
+
+
+WYCZYSC_POWIAT = {
+    "wybierz": "powiat.value = ''; powiat.dispatchEvent(new Event('change', {bubbles: true}));",
+    # zmiana województwa czyści listę powiatów bez zdarzenia `change` (skrypt TERYT-u)
+    "inne_wojewodztwo": """
+      const woj = document.querySelector('select[data-poziom="wojewodztwo"]');
+      woj.disabled = false;
+      woj.add(new Option('małopolskie', '12', true, true));
+      woj.dispatchEvent(new Event('change', {bubbles: true}));""",
+}
+
+
+@pytest.mark.parametrize("wyczysc", list(WYCZYSC_POWIAT), ids=list(WYCZYSC_POWIAT))
+@pytest.mark.parametrize("drugi_blad", [False, True], ids=["zapis", "drugi_blad"])
+def test_adresat_zdjety_przy_bledzie_nie_wraca_przy_nastepnym_zapisie(
+        klient, tmp_path, monkeypatch, wyczysc, drugi_blad):
+    """„Popraw” operatu z Tychów: rodzaj pracy zmieniony (karta szara), powiat na
+    pszczyński (szare pole pokazuje urząd Pszczyny), potem powiat wyczyszczony. Zapis
+    z błędem zdejmuje dawny urząd z Tychów i formularz wraca z pustym polem — ale
+    następne „Zapisz” tego samego formularza zapisywało go z powrotem, a drugi błąd
+    pokazywał go znowu: puste pole nie mówiło serwerowi nic, a serwer liczył od nowa
+    z historii, której nieudany zapis nie zmienił."""
+    from test_oswiadczenie_pinb import MAPA, _formularz
+
+    _formatki_pinb(klient, monkeypatch)
+    klient.post("/generuj/spis_tresci_wzor", follow_redirects=False,
+                data=_formularz(pinb_adresat=TYCHY.replace("\n", "\r\n")))
+    wpis = db.dokumenty()[0]
+    adres = f"/generuj/spis_tresci_wzor?edytuj={wpis['id']}"
+    bez_powiatu = dict(polozenie__wojewodztwo="12" if wyczysc == "inne_wojewodztwo" else "24",
+                       polozenie__powiat="", polozenie__gmina="", polozenie__obreb="")
+    wpisy = _zmierz(tmp_path, klient.get(f"/nowy/spis_tresci_wzor?edytuj={wpis['id']}").text,
+                    KROKI_PINB + f"""
+      ustawRodzaj({json.dumps(MAPA)});
+      ustawPowiat('pszczyński', '2410');
+      {WYCZYSC_POWIAT[wyczysc]}
+      {FORMDATA}""")
+    odpowiedz = _wyslij_jak_przegladarka(klient, adres, wpisy, nr_roboty="", **bez_powiatu)
+    assert odpowiedz.status_code == 200 and "Uzupełnij wymagane pola" in odpowiedz.text
+
+    po_bledzie = _zmierz(tmp_path, odpowiedz.text, KROKI_PINB + f"""
+      return {{adresat: adresat.value, wpisy: {FORMDATA[len("return "):-1]}}};""")
+    assert po_bledzie["adresat"] == ""                   # formularz pokazuje: zdjęty
+    odpowiedz = _wyslij_jak_przegladarka(
+        klient, adres, po_bledzie["wpisy"], nr_roboty="" if drugi_blad else "GK.6640.77.2026",
+        **bez_powiatu)
+
+    if drugi_blad:
+        assert odpowiedz.status_code == 200
+        assert _zmierz(tmp_path, odpowiedz.text,
+                       "return document.getElementById('p_pinb_adresat').value;") == ""
+    else:
+        assert odpowiedz.status_code == 303
+        zapisane = json.loads(db.dokument(wpis["id"])["dane_json"])
+        assert not zapisane.get("pinb_adresat"), zapisane.get("pinb_adresat")
+
+
+def test_zdanie_o_adresacie_znika_po_zmianie_wojewodztwa(klient, tmp_path, monkeypatch):
+    """Zmiana województwa czyści listę powiatów bez zdarzenia `change`. Zdanie pod listą
+    dalej podawało urząd z Tychów jako właściwy dla powiatu działki — choć powiatu już nie
+    ma — i radziło go załadować; wstawiony „Załaduj” zostałby jako wybrany świadomie i nie
+    szedłby za powiatem, który brat wybierze. Wpisanego adresu to nie rusza."""
+    from test_oswiadczenie_pinb import _formularz
+
+    _formatki_pinb(klient, monkeypatch)
+    klient.post("/generuj/spis_tresci_wzor", follow_redirects=False,
+                data=_formularz(pinb_adresat="Inspektorat wpisany ręcznie"))
+    wpis = db.dokumenty()[0]
+
+    wynik = _zmierz(tmp_path, klient.get(f"/nowy/spis_tresci_wzor?edytuj={wpis['id']}").text,
+                    KROKI_PINB + f"""
+      const uwaga = document.getElementById('n_pinb_adresat');
+      const naStart = !uwaga.hidden;
+      {WYCZYSC_POWIAT["inne_wojewodztwo"]}
+      return {{naStart, poZmianie: !uwaga.hidden, adresat: adresat.value}};""")
+
+    assert wynik == {"naStart": True, "poZmianie": False,
+                     "adresat": "Inspektorat wpisany ręcznie"}
+
+
+UWAGA_ADRESATA = """
+  const uwaga = document.getElementById('n_pinb_adresat');
+  const widac = () => uwaga && !uwaga.hidden
+    ? uwaga.textContent.replace(/\\s+/g, ' ').trim() : null;
+  const naStart = widac();
+  window.confirm = () => true;
+  document.querySelector('button[data-wklej="p_pinb_adresat"]').click();
+  return {naStart, poZaladowaniu: widac(),
+          adresat: document.getElementById('p_pinb_adresat').value};
+"""
+
+
+@pytest.mark.parametrize("zapisany, uwaga", [
+    ("Inspektorat wpisany ręcznie", True),
+    # adres z listy, który od tamtej pory się zmienił (lista odświeżona w Ustawieniach)
+    (TYCHY.replace("ul. Grota-Roweckiego 42", "ul. Stara 1"), True),
+    (TYCHY, False),
+    ("", False),
+], ids=["wpisany_recznie", "dawny_adres_z_listy", "adres_z_listy", "puste"])
+def test_uwaga_gdy_adresat_nie_jest_inspektoratem_powiatu(klient, tmp_path, monkeypatch,
+                                                          zapisany, uwaga):
+    """Adresat inny niż inspektorat powiatu działki zostaje, bo mógł być wybrany świadomie
+    — także adres z listy, który od tamtej pory się zmienił, a tego okiem nie widać.
+    Pod listą stoi więc zdanie, który urząd lista podaje dla powiatu działki i jak go
+    wstawić; znika, gdy w polu jest właśnie on."""
+    from test_oswiadczenie_pinb import _formularz
+
+    _formatki_pinb(klient, monkeypatch)
+    klient.post("/generuj/spis_tresci_wzor", follow_redirects=False,
+                data=_formularz(pinb_adresat=zapisany.replace("\n", "\r\n")))
+    wpis = db.dokumenty()[0]
+
+    wynik = _zmierz(tmp_path, klient.get(f"/nowy/spis_tresci_wzor?edytuj={wpis['id']}").text,
+                    UWAGA_ADRESATA)
+
+    if uwaga:
+        assert "Tychy — PINB w Tychach" in wynik["naStart"]
+        assert "Załaduj" in wynik["naStart"]
+    else:
+        assert wynik["naStart"] is None
+    assert wynik["poZaladowaniu"] is None and wynik["adresat"] == TYCHY
+
+
+ZALADUJ_DRUGI_RAZ = """
+  const edytor = document.getElementById('e_opis_przebiegu');
+  const lista = document.getElementById('b_opis_przebiegu');
+  const zaladuj = document.querySelector('button[data-wklej="p_opis_przebiegu"]');
+  const pozycja = document.querySelector(
+    'input[name="pole__spis_tresci"][value="Sprawozdanie techniczne"]');
+  if (!pozycja.checked) {                         // sekcja sprawozdania włączona
+    pozycja.checked = true;
+    pozycja.dispatchEvent(new Event('change', {bubbles: true}));
+  }
+  lista.value = lista.options[0].value;
+  let pytania = 0;
+  window.confirm = () => { pytania += 1; return false; };   // brat klika „Anuluj”
+  zaladuj.click();
+  const poPierwszym = {tresc: edytor.innerHTML, pytania};
+  zaladuj.click();                                // ta sama pozycja, nic nie zmienione
+  const poDrugim = {tresc: edytor.innerHTML, pytania};
+  edytor.innerHTML = edytor.innerHTML.replace('GNSS', '<strong>GNSS</strong>');
+  edytor.dispatchEvent(new Event('input', {bubbles: true}));
+  zaladuj.click();                                // po pogrubieniu słowa
+  return {poPierwszym, poDrugim, poPogrubieniu: {tresc: edytor.innerHTML, pytania}};
+"""
+
+
+def test_zaladuj_drugi_raz_pyta_o_zmienione_formatowanie(klient, tmp_path):
+    """„Załaduj” nie pyta, gdy w polu jest już dokładnie ta pozycja — przy rodzaju
+    zamierzenia wstawionym na start pytanie byłoby o nic. Przy polu z formatowaniem
+    porównanie szło jednak po samym tekście: pogrubione przez brata słowo nie zmieniało
+    tekstu, więc ponowne „Załaduj” zdejmowało pogrubienie bez pytania."""
+    from test_oswiadczenie_pinb import FORMATKI, KORZEN
+
+    for nazwa in FORMATKI:
+        shutil.copy(KORZEN / "szablony" / nazwa, klient.srodowisko.szablony / nazwa)
+    db.dodaj_opis_sprawozdania("Pomiar", "Pomiar wykonano metodą GNSS.")
+
+    wynik = _zmierz(tmp_path, klient.get("/nowy/spis_tresci_wzor").text, ZALADUJ_DRUGI_RAZ)
+
+    assert wynik["poPierwszym"] == {"tresc": "Pomiar wykonano metodą GNSS.", "pytania": 0}
+    assert wynik["poDrugim"] == {"tresc": "Pomiar wykonano metodą GNSS.", "pytania": 0}
+    assert wynik["poPogrubieniu"] == {
+        "tresc": "Pomiar wykonano metodą <strong>GNSS</strong>.", "pytania": 1}
+
+
+SASIAD = """
+  const adresat = document.getElementById('p_pinb_adresat');
+  const powiat = document.querySelector('select[data-poziom="powiat"]');
+  powiat.disabled = false;
+  powiat.add(new Option('Świętochłowice', '2476', true, true));
+  powiat.dispatchEvent(new Event('change', {bubbles: true}));
+  return {adresat: adresat.value,
+          wybrany: document.getElementById('b_pinb_adresat').selectedOptions[0].textContent};
+"""
+
+
+def test_adresat_z_listy_programu_dla_powiatu_bez_wlasnego_inspektoratu(klient, tmp_path):
+    """Na prawdziwej liście z programu: Świętochłowice nie mają własnego inspektoratu,
+    obsługuje je Chorzów — skrypt formularza musi to znaleźć w `data-powiaty`
+    z dwoma kodami, a adresat ma wyjść złamany tak jak w pismach brata."""
+    from test_oswiadczenie_pinb import FORMATKI, KORZEN
+
+    from app import inspektoraty
+    for nazwa in FORMATKI + (inspektoraty.PLIK,):
+        shutil.copy(KORZEN / "szablony" / nazwa, klient.srodowisko.szablony / nazwa)
+    inspektoraty.zasiej_z_programu()
+
+    wynik = _zmierz(tmp_path, klient.get("/nowy/spis_tresci_wzor").text, SASIAD)
+
+    assert wynik == {
+        "adresat": "Powiatowy Inspektorat\nNadzoru Budowlanego\nw Chorzowie\n"
+                   "pl. Powstańców Śląskich 1\n41-500 Chorzów",
+        "wybrany": "Chorzów — PINB w Chorzowie (miasto Chorzów, miasto Świętochłowice)"}
+
+
+SPIS_WLACZA = """
+  const pozycja = wartosc => document.querySelector(
+    `input[type=checkbox][name="pole__spis_tresci"][value="${CSS.escape(wartosc)}"]`);
+  const przelacz = (wartosc, stan) => {
+    const p = pozycja(wartosc);
+    p.checked = stan;
+    p.dispatchEvent(new Event('change', {bubbles: true}));
+  };
+  // czy **wszystkie** pola sekcji są wyłączone (true), włączone (false), czy pół na pół
+  const stan = wybor => {
+    const pola = [...document.querySelectorAll(wybor)].map(x => x.disabled);
+    if (!pola.length) return 'brak pól';
+    return pola.every(Boolean) ? true : pola.some(Boolean) ? 'mieszane' : false;
+  };
+  const sekcje = {
+    'Sprawozdanie techniczne': ['#p_opis_przebiegu', 'input[name="pole__bazy"]'],
+    'Wykaz zmian danych ewidencyjnych budynku': ['[name^="sek__wykazy_budynkow__"]'],
+    'Wykaz zmian danych ewidencyjnych': ['[name^="sek__wykazy_dzialek__"]'],
+  };
+  const wynik = {};
+  for (const [nazwa, wybory] of Object.entries(sekcje)) {
+    const zbadaj = () => wybory.map(stan);
+    przelacz(nazwa, true);
+    const zaznaczona = zbadaj();
+    przelacz(nazwa, false);
+    const odznaczona = zbadaj();
+    przelacz(nazwa, true);
+    wynik[nazwa] = {zaznaczona, odznaczona, znowu: zbadaj()};
+  }
+  return wynik;
+"""
+
+
+def test_pozycje_spisu_tresci_wlaczaja_swoje_karty(klient, tmp_path, monkeypatch):
+    """Przełączniki pisane dotąd tylko pod pola wyboru dostały w tym wydaniu listę wyboru
+    (rodzaj pracy włącza kartę PINB). Stare włączniki — pozycje spisu treści dla
+    sprawozdania i obu wykazów — muszą dalej włączać i wyłączać swoje karty: zostawione
+    szare przy zaznaczonej pozycji nie dałyby się wypełnić, a przeglądarka nie wysłałaby
+    ich danych i operat powstałby z pustym sprawozdaniem."""
+    _formatki_pinb(klient, monkeypatch)
+
+    wynik = _zmierz(tmp_path, klient.get("/nowy/spis_tresci_wzor").text, SPIS_WLACZA)
+
+    for nazwa, stany in wynik.items():
+        liczba = len(stany["zaznaczona"])
+        assert stany == {"zaznaczona": [False] * liczba, "odznaczona": [True] * liczba,
+                         "znowu": [False] * liczba}, nazwa
+
+
+LANCUCH = """
+  const pole = nazwa => document.querySelector(`[name="pole__${nazwa}"]`);
+  const ustaw = (nazwa, stan) => {
+    pole(nazwa).checked = stan;
+    pole(nazwa).dispatchEvent(new Event('change', {bubbles: true}));
+  };
+  const wynik = {};
+  ustaw('glowny', true); ustaw('zalezny', true);
+  wynik.oba = pole('opis').disabled;
+  ustaw('glowny', false);
+  // „zależny” ma jeszcze ptaszka, ale sam jest wyłączony — więc „opis” też
+  wynik.bezGlownego = [pole('zalezny').checked, pole('zalezny').disabled, pole('opis').disabled];
+  return wynik;
+"""
+
+
+def test_wylaczony_przelacznik_wylacza_dalej_jak_odznaczony(klient, tmp_path):
+    """Zależności bywają łańcuchowe: przełącznik wyłączony przez swój własny włącznik
+    liczy się jak odznaczony, choć ma jeszcze ptaszka — tak samo rozstrzyga serwer
+    (`main._pole_aktywne`)."""
+    klient.srodowisko.dodaj_szablon(
+        "lancuch_wzor", ["{{ glowny }} {{ zalezny }} {{ opis }}"],
+        opis={"nazwa": "Łańcuch", "glowny": True, "pola": [
+            {"klucz": "glowny", "typ": "checkbox"},
+            {"klucz": "zalezny", "typ": "checkbox", "aktywne_gdy": "glowny"},
+            {"klucz": "opis", "aktywne_gdy": "zalezny"}]})
+
+    wynik = _zmierz(tmp_path, klient.get("/nowy/lancuch_wzor").text, LANCUCH)
+
+    assert wynik == {"oba": False, "bezGlownego": [True, True, True]}

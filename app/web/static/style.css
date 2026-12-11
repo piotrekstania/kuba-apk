@@ -893,3 +893,11 @@ table.sekcja-siatka input { padding: 7px 10px; border-radius: 10px; }
 .motyw-nazwa { display: flex; align-items: center; padding: 0;
                font-size: 13px; font-weight: 600; color: var(--tekst); white-space: nowrap; }
 .motyw-nazwa input { flex: none; margin-right: 5px; }   /* długa nazwa nie ściska kółka */
+
+/* Pisma poza operatem na stronie składania (oświadczenie do PINB) — osobny panel,
+   żeby nie wyglądały na kafelki operatu, które się układa i składa. */
+.osobne { background: var(--panel); border-radius: 22px; padding: 14px 20px; margin: 18px 0; }
+.osobne p { margin: 0; }
+.osobne ul { margin: 8px 0 0; padding-left: 20px; }
+.osobne li { margin: 6px 0; }
+.osobne .wtorny { margin-left: 8px; padding: 6px 14px; font-size: 13px; }

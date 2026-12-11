@@ -18,6 +18,7 @@ from docx import Document
 from docx.oxml.ns import qn
 from docx.oxml.shared import OxmlElement
 from docx.shared import Pt
+from lxml import etree
 
 KORZEN = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(KORZEN / "narzedzia"))
@@ -241,3 +242,103 @@ def test_wykrywa_ext_rozszerzenia_z_rozmiarem(tmp_path):
 
     zarzuty = ujw._sprawdz_kolejnosc(dokument)
     assert any("ext" in z for z in zarzuty), zarzuty
+
+
+# --- pełna kolejność właściwości (akapit, bieg, tabela, komórka, sekcja) --------
+#
+# `_sprawdz_kolejnosc` w skrypcie patrzy tylko tam, gdzie skrypt sam coś dokłada.
+# Formatki budują jednak też inne skrypty — `utworz_oswiadczenie_pinb.py` składa tabelę
+# z krawędziami, scaleniami i skreśleniem — a Word odrzuca plik z elementem właściwości
+# nie na swoim miejscu, choć LibreOffice zrobi z niego PDF bez słowa (pułapka 12d).
+
+_W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+SCHEMAT = {
+    "pPr": "pStyle keepNext keepLines pageBreakBefore framePr widowControl numPr "
+           "suppressLineNumbers pBdr shd tabs suppressAutoHyphens kinsoku wordWrap "
+           "overflowPunct topLinePunct autoSpaceDE autoSpaceDN bidi adjustRightInd "
+           "snapToGrid spacing ind contextualSpacing mirrorIndents suppressOverlap jc "
+           "textDirection textAlignment textboxTightWrap outlineLvl divId cnfStyle rPr "
+           "sectPr pPrChange",
+    "rPr": "ins del moveFrom moveTo rStyle rFonts b bCs i iCs caps smallCaps strike dstrike "
+           "outline shadow emboss imprint noProof snapToGrid vanish webHidden color spacing "
+           "w kern position sz szCs highlight u effect bdr shd fitText vertAlign rtl cs em "
+           "lang eastAsianLayout specVanish oMath rPrChange",
+    "tcPr": "cnfStyle tcW gridSpan hMerge vMerge tcBorders shd noWrap tcMar textDirection "
+            "tcFitText vAlign hideMark headers cellIns cellDel cellMerge tcPrChange",
+    "tblPr": "tblStyle tblpPr tblOverlap bidiVisual tblStyleRowBandSize tblStyleColBandSize "
+             "tblW jc tblCellSpacing tblInd tblBorders shd tblLayout tblCellMar tblLook "
+             "tblCaption tblDescription tblPrChange",
+    "tcBorders": "top start left bottom end right insideH insideV tl2br tr2bl",
+    "tblBorders": "top start left bottom end right insideH insideV",
+    # odwołania do nagłówków i stopek mogą iść w dowolnej kolejności, ale przed resztą
+    "sectPr": "headerReference footerReference footnotePr endnotePr type pgSz pgMar "
+              "paperSrc pgBorders lnNumType pgNumType cols formProt vAlign noEndnote "
+              "titlePg textDirection bidi rtlGutter docGrid printerSettings sectPrChange",
+}
+# właściwości stoją na początku swojego elementu — przed treścią
+PIERWSZE = {"p": "pPr", "r": "rPr", "tc": "tcPr", "tbl": "tblPr"}
+
+
+def kolejnosc_schematu(plik: Path) -> list[str]:
+    """Zarzuty wobec kolejności elementów w treści, nagłówkach, stopkach i stylach."""
+    zarzuty = []
+    with zipfile.ZipFile(plik) as paczka:
+        czesci = [n for n in paczka.namelist() if n.startswith("word/") and n.endswith(".xml")
+                  and any(s in n for s in ("document", "header", "footer", "styles"))]
+        for czesc in czesci:
+            drzewo = etree.fromstring(paczka.read(czesc))
+            for rodzic, lista in SCHEMAT.items():
+                kolejnosc = lista.split()
+                for element in drzewo.iter(_W + rodzic):
+                    poprzedni = (-1, "")
+                    for dziecko in element:
+                        if not (isinstance(dziecko.tag, str) and dziecko.tag.startswith(_W)):
+                            continue
+                        nazwa = dziecko.tag[len(_W):]
+                        if nazwa not in kolejnosc:
+                            zarzuty.append(f"{czesc}: <w:{rodzic}> ma nieznane <w:{nazwa}>")
+                            continue
+                        miejsce = kolejnosc.index(nazwa)
+                        if rodzic == "sectPr" and nazwa == "footerReference":
+                            miejsce = 0
+                        if miejsce < poprzedni[0]:
+                            zarzuty.append(f"{czesc}: w <w:{rodzic}> <w:{nazwa}> stoi "
+                                           f"za <w:{poprzedni[1]}>")
+                        poprzedni = (miejsce, nazwa)
+            for rodzic, pierwsze in PIERWSZE.items():
+                for element in drzewo.iter(_W + rodzic):
+                    dzieci = [d.tag[len(_W):] for d in element
+                              if isinstance(d.tag, str) and d.tag.startswith(_W)]
+                    if pierwsze in dzieci[1:]:
+                        zarzuty.append(f"{czesc}: <w:{pierwsze}> nie na początku <w:{rodzic}>")
+    return zarzuty
+
+
+@pytest.mark.parametrize("plik", PRAWDZIWE, ids=lambda p: p.stem)
+def test_prawdziwa_formatka_ma_wlasciwosci_w_kolejnosci_schematu(plik):
+    assert kolejnosc_schematu(plik) == []
+
+
+@pytest.mark.parametrize("psuj", ["pogrubienie za rozmiarem", "krawędzie za cieniowaniem",
+                                  "właściwości za tekstem"])
+def test_kolejnosc_schematu_wykrywa_przestawienie(tmp_path, psuj):
+    """Sprawdzian ma zęby: każde z tych przestawień Word odrzuca."""
+    dokument = Document()
+    bieg = dokument.add_paragraph().add_run("tekst")
+    bieg.font.size = Pt(10)
+    bieg.font.bold = True
+    komorka = dokument.add_table(rows=1, cols=1).rows[0].cells[0]
+    tcPr = komorka._tc.get_or_add_tcPr()
+    for nazwa in ("tcBorders", "shd"):
+        tcPr.append(OxmlElement(f"w:{nazwa}"))
+    if psuj == "pogrubienie za rozmiarem":
+        rPr = bieg._r.rPr
+        rPr.append(rPr.find(qn("w:b")))
+    elif psuj == "krawędzie za cieniowaniem":
+        tcPr.append(tcPr.find(qn("w:tcBorders")))
+    else:
+        bieg._r.append(bieg._r.rPr)
+    plik = tmp_path / "zly.docx"
+    dokument.save(plik)
+
+    assert len(kolejnosc_schematu(plik)) == 1, kolejnosc_schematu(plik)

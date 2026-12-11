@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import csv
 import gc
+import io
 import os
 import shutil
 import signal
@@ -21,6 +22,7 @@ import sys
 import tempfile
 import threading
 import time
+from collections.abc import Callable
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -304,11 +306,13 @@ def _bez_zawieszonego_worda(konwerter: str) -> str:
         "po udanym złożeniu podglądy wrócą.")
 
 
-def _wordem_wsad(pary: list[tuple[Path, Path]]) -> None:
+def _wordem_wsad(pary: list[tuple[Path, Path]],
+                 po_kazdym: Callable[[int], None] | None = None) -> None:
     """Eksportuje kilka dokumentów w **jednej** sesji Worda.
 
     Najdroższe w konwersji jest uruchomienie Worda, nie sam dokument. Przy operacie
     z czterema plikami osobne uruchomienia kosztowały cztery starty; tutaj jest jeden.
+    `po_kazdym(numer)` — po każdym gotowym dokumencie (patrz `docx_na_pdf_wsad`).
     """
     import win32com.client
 
@@ -374,6 +378,8 @@ def _wordem_wsad(pary: list[tuple[Path, Path]]) -> None:
                             pass
                     dokument = None
                     roboczy.unlink(missing_ok=True)   # po nieudanym eksporcie
+                if po_kazdym is not None:
+                    po_kazdym(numer)
             _word_odpowiada()
         except Exception as blad:
             if straznik.zadzialal:
@@ -430,32 +436,70 @@ def _przygotuj_cel(cel: Path) -> Path:
     return cel
 
 
-def _libreoffice_wsad(pary: list[tuple[Path, Path]]) -> None:
-    """To samo co wyżej, ale LibreOffice'em: jedno uruchomienie na komplet plików."""
+def _grupy_bez_zderzen(pary: list[tuple[Path, Path]]) -> list[list[int]]:
+    """Numery par podzielone na grupy, w których żadne dwa pliki nie mają tej samej
+    nazwy bez rozszerzenia (bez względu na wielkość liter).
+
+    LibreOffice zapisuje PDF w `--outdir` pod nazwą pliku bez rozszerzenia, więc
+    `oswiadczenie_PINB.docx` z programu i dawne pismo brata `oswiadczenie_PINB.doc`
+    w jednym uruchomieniu dają **jeden** plik: drugi nadpisuje pierwszy, a pętla
+    w `_libreoffice_wsad` wstawiała go jako PDF obu — podgląd pisma dostawał treść
+    pisma brata i odcisk obecnego (`po_kazdym`), a do urzędu szło dawne pismo, bez słowa
+    ostrzeżenia. Wielkość liter się nie liczy, bo na Windowsie `Oswiadczenie_PINB.pdf`
+    to ten sam plik. Zwykle wychodzi jedna grupa, czyli jedno uruchomienie, jak dotąd.
+    """
+    grupy: list[list[int]] = []
+    nazwy: list[set[str]] = []
+    for numer, (zrodlo, _) in enumerate(pary):
+        rdzen = Path(zrodlo).stem.casefold()
+        for grupa, zajete in zip(grupy, nazwy):
+            if rdzen not in zajete:
+                grupa.append(numer)
+                zajete.add(rdzen)
+                break
+        else:
+            grupy.append([numer])
+            nazwy.append({rdzen})
+    return grupy
+
+
+def _libreoffice_wsad(pary: list[tuple[Path, Path]],
+                      po_kazdym: Callable[[int], None] | None = None) -> None:
+    """To samo co wyżej, ale LibreOffice'em: jedno uruchomienie na komplet plików
+    (więcej tylko przy plikach o tej samej nazwie — `_grupy_bez_zderzen`).
+
+    LibreOffice oddaje PDF-y dopiero po przerobieniu całego kompletu, więc `po_kazdym`
+    przychodzi po nim — inaczej niż w Wordzie, który zgłasza każdy dokument zaraz po
+    jego eksporcie."""
     soffice = sciezka_libreoffice()
     if not soffice:
         raise BrakKonwertera(
             "Nie znaleziono ani Microsoft Word, ani LibreOffice. "
             "Zainstaluj LibreOffice (darmowy), żeby generować PDF-y."
         )
-    slad(f"LibreOffice startuje ({len(pary)} dok.)")
-    # Katalog roboczy wewnątrz projektu, a nie w /tmp: LibreOffice ze Snapa/Flatpaka
-    # ma własny, odizolowany /tmp i gotowe pliki byłyby dla nas niewidoczne.
-    with tempfile.TemporaryDirectory(dir=KATALOG_ROBOCZY) as tymczasowy:
-        wynik = subprocess.run(
-            [soffice, "--headless", "--norestore", "--nolockcheck",
-             f"-env:UserInstallation={PROFIL_LIBREOFFICE}",
-             "--convert-to", "pdf", "--outdir", tymczasowy] + [str(z) for z, _ in pary],
-            capture_output=True, text=True, timeout=300,
-        )
-        for zrodlo, cel in pary:
-            powstaly = Path(tymczasowy) / (zrodlo.stem + ".pdf")
-            if not powstaly.exists():
-                raise BrakKonwertera(
-                    f"LibreOffice nie utworzył PDF-a z {zrodlo.name}.\n"
-                    f"{wynik.stdout}\n{wynik.stderr}")
-            _wstaw_gotowy(powstaly, _przygotuj_cel(cel))
-            slad(f"LibreOffice skończył: {cel.name}")
+    for grupa in _grupy_bez_zderzen(pary):
+        slad(f"LibreOffice startuje ({len(grupa)} dok.)")
+        # Katalog roboczy wewnątrz projektu, a nie w /tmp: LibreOffice ze Snapa/Flatpaka
+        # ma własny, odizolowany /tmp i gotowe pliki byłyby dla nas niewidoczne.
+        with tempfile.TemporaryDirectory(dir=KATALOG_ROBOCZY) as tymczasowy:
+            wynik = subprocess.run(
+                [soffice, "--headless", "--norestore", "--nolockcheck",
+                 f"-env:UserInstallation={PROFIL_LIBREOFFICE}",
+                 "--convert-to", "pdf", "--outdir", tymczasowy]
+                + [str(pary[numer][0]) for numer in grupa],
+                capture_output=True, text=True, timeout=300,
+            )
+            for numer in grupa:
+                zrodlo, cel = pary[numer]
+                powstaly = Path(tymczasowy) / (zrodlo.stem + ".pdf")
+                if not powstaly.exists():
+                    raise BrakKonwertera(
+                        f"LibreOffice nie utworzył PDF-a z {zrodlo.name}.\n"
+                        f"{wynik.stdout}\n{wynik.stderr}")
+                _wstaw_gotowy(powstaly, _przygotuj_cel(cel))
+                slad(f"LibreOffice skończył: {cel.name}")
+                if po_kazdym is not None:
+                    po_kazdym(numer)
 
 
 def _konwersja_libreoffice(zrodlo: Path, cel: Path) -> None:
@@ -508,15 +552,33 @@ def docx_na_pdf(zrodlo: Path, cel: Path | None = None, w_tle: bool = False) -> P
     return cel
 
 
-def docx_na_pdf_wsad(pary: list[tuple[Path, Path]]) -> list[Path]:
+def docx_na_pdf_wsad(pary: list[tuple[Path, Path]],
+                     po_kazdym: Callable[[int], None] | None = None) -> list[Path]:
     """Konwertuje komplet dokumentów w jednym uruchomieniu konwertera.
 
     Zwraca listę tych, które się udały. Pojedyncza wywrotka nie przekreśla reszty:
     to jest używane do przygotowania podglądów w tle, więc lepiej mieć trzy miniatury
     z czterech niż żadnej.
+
+    `po_kazdym(numer)` — wołane po każdym gotowym dokumencie (numer jego pary). Word
+    zgłasza go zaraz po eksporcie, zanim ruszy następny; LibreOffice przerabia komplet
+    jednym uruchomieniem, więc zgłasza wszystkie dopiero po nim. Przy ponowieniach
+    pojedynczo każdy zaraz po swojej konwersji (wtedy drugi raz: PDF jest już inny).
+    Podgląd pisma dostaje dzięki temu w Wordzie odcisk od razu, a nie po całym wsadzie,
+    który potrafi stać na pliku brata do limitu strażnika — a „Złóż PDF” czekało na niego
+    razem z gotowym podglądem pisma. Błąd zgłoszenia nie zatrzymuje wsadu.
     """
     if not pary:
         return []
+
+    def zglos(numer: int) -> None:
+        if po_kazdym is None:
+            return
+        try:
+            po_kazdym(numer)
+        except Exception as blad:
+            slad(f"zgłoszenie gotowego dokumentu nie wyszło: {blad}")
+
     konwerter = dostepny_konwerter()
     slad(f"wsad: {len(pary)} dok., konwerter: {konwerter}")
     if konwerter == "brak":
@@ -529,9 +591,9 @@ def docx_na_pdf_wsad(pary: list[tuple[Path, Path]]) -> list[Path]:
     with _BLOKADA_KONWERSJI:
         try:
             if konwerter == "word":
-                _wordem_wsad([(z.resolve(), _przygotuj_cel(c)) for z, c in pary])
+                _wordem_wsad([(z.resolve(), _przygotuj_cel(c)) for z, c in pary], zglos)
             else:
-                _libreoffice_wsad(pary)
+                _libreoffice_wsad(pary, zglos)
         except Exception as blad:
             if isinstance(blad, WordZawieszony):
                 # Word uruchomiony drugi raz stanąłby na tym samym oknie — pojedynczo
@@ -541,7 +603,7 @@ def docx_na_pdf_wsad(pary: list[tuple[Path, Path]]) -> list[Path]:
                     return [c for _, c in pary if c.exists()]
                 konwerter = "libreoffice"
             slad(f"wsad nie wyszedł ({blad}) — próbuję pojedynczo")
-            for zrodlo, cel in pary:
+            for numer, (zrodlo, cel) in enumerate(pary):
                 # Każde ponowienie Wordem to nowy start Worda. Gdy któreś stanęło na oknie
                 # (albo wsad zawiesił się dopiero przy zamykaniu), następne stanęłyby na
                 # tym samym — każde na pełny limit, pod blokadą, na której czeka składanie.
@@ -552,7 +614,8 @@ def docx_na_pdf_wsad(pary: list[tuple[Path, Path]]) -> list[Path]:
                 try:
                     _konwertuj(zrodlo, cel, konwerter)
                 except Exception:
-                    pass
+                    continue
+                zglos(numer)
     return [c for _, c in pary if c.exists()]
 
 
@@ -579,10 +642,17 @@ def _konwertuj(zrodlo: Path, cel: Path, konwerter: str) -> None:
         _konwersja_libreoffice(zrodlo, cel)
 
 
-def polacz_pdf(pliki: list[Path], cel: Path,
+def _czytaj(plik: Path | bytes) -> PdfReader:
+    """PDF z pliku albo z bajtów przeczytanych wcześniej — te drugie tam, gdzie plik
+    może zostać podmieniony między sprawdzeniem a odczytem (podgląd pisma, który robi
+    się w tle: sprawdzamy i sklejamy te same bajty)."""
+    return PdfReader(io.BytesIO(plik)) if isinstance(plik, bytes) else PdfReader(str(plik))
+
+
+def polacz_pdf(pliki: list[Path | bytes], cel: Path,
                etykiety: dict[Path, str] | None = None,
                obroty: dict[Path, int] | None = None,
-               tytul: str = "") -> Path:
+               tytul: str = "", metadane: dict[str, str] | None = None) -> Path:
     """Skleja PDF-y w podanej kolejności.
 
     `etykiety` to nazwy do pokazania użytkownikowi — pliki robocze mają na dysku
@@ -592,7 +662,9 @@ def polacz_pdf(pliki: list[Path], cel: Path,
     `tytul` wpisujemy w metadane gotowego pliku. Bez niego czytnik PDF-a nazywa
     kartę i panel stron ostatnim członem adresu — u brata wychodziło z tego „wynik”.
     Tytuł jedzie razem z plikiem, więc numer roboty widać też we właściwościach
-    dokumentu po wysłaniu go do ośrodka.
+    dokumentu po wysłaniu go do ośrodka. `metadane` — inne wpisy do metadanych
+    (klucze jak w PDF-ie, z ukośnikiem), np. odcisk dokumentu, z którego plik powstał.
+    Plik może być podany bajtami (`_czytaj`).
     """
     if not pliki:
         raise ValueError("Nie wskazano żadnych plików do połączenia.")
@@ -602,22 +674,72 @@ def polacz_pdf(pliki: list[Path], cel: Path,
         # załączników użytkownik musi wiedzieć, który z nich jest do wymiany.
         kat = (obroty or {}).get(plik, 0) % 360
         try:
-            for strona in PdfReader(str(plik)).pages:
+            for strona in _czytaj(plik).pages:
                 if kat:
                     strona.rotate(kat)      # obrót zapisany w PDF-ie, bez przerysowywania
                 zapis.add_page(strona)
         except Exception as blad:
             raise BladPliku(
-                f"Nie udało się odczytać pliku „{(etykiety or {}).get(plik, plik.name)}” "
+                f"Nie udało się odczytać pliku „{_etykieta(plik, etykiety)}” "
                 "jako PDF. Bywa tak, gdy plik jest uszkodzony, niedokończony albo "
                 "zabezpieczony hasłem — otwórz go i zapisz jeszcze raz jako PDF."
             ) from blad
-    if tytul:
-        zapis.add_metadata({"/Title": tytul})
+    wpisy = {"/Title": tytul} if tytul else {}
+    wpisy.update(metadane or {})
+    if wpisy:
+        zapis.add_metadata(wpisy)
     cel.parent.mkdir(parents=True, exist_ok=True)
     with open(cel, "wb") as wyjscie:
         zapis.write(wyjscie)
     return cel
+
+
+def _etykieta(plik: Path | bytes, etykiety: dict[Path, str] | None) -> str:
+    if isinstance(plik, bytes):
+        return "PDF"
+    return (etykiety or {}).get(plik, plik.name)
+
+
+def dopisz_metadane(plik: Path, wpisy: dict[str, str]) -> None:
+    """Dopisuje wpisy do metadanych gotowego PDF-a, nie ruszając stron ani reszty metadanych.
+
+    Zapis idzie obok, pod nazwą roboczą, i dopiero gotowy podstawiamy na miejsce
+    (`os.replace`): urwany w połowie nie może udawać gotowego pliku. Plik czytamy w całości
+    do pamięci, więc w chwili podmiany nie jest u nas otwarty (Windows by odmówił).
+    """
+    zapis = PdfWriter(clone_from=PdfReader(str(plik)))
+    zapis.add_metadata(wpisy)
+    roboczy = plik.with_name(plik.name + ".czesciowy")
+    try:
+        with open(roboczy, "wb") as wyjscie:
+            zapis.write(wyjscie)
+        os.replace(roboczy, plik)
+    finally:
+        try:
+            roboczy.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def metadana(plik: Path | bytes, klucz: str) -> str | None:
+    """Wpis z metadanych PDF-a albo None — gdy go nie ma albo pliku nie da się odczytać.
+    Plik może być podany bajtami (`_czytaj`)."""
+    try:
+        wartosc = (_czytaj(plik).metadata or {}).get(klucz)
+    except Exception:
+        return None
+    return None if wartosc is None else str(wartosc)
+
+
+def metadane(plik: Path | bytes) -> dict[str, str]:
+    """Wszystkie wpisy metadanych PDF-a (klucze z ukośnikiem, jak w PDF-ie) — plik czytany
+    raz, a nie przy każdym kluczu. Pusty słownik, gdy ich nie ma albo pliku nie da się
+    odczytać."""
+    try:
+        dane = _czytaj(plik).metadata or {}
+        return {str(klucz): str(dane[klucz]) for klucz in dane}
+    except Exception:
+        return {}
 
 
 def liczba_stron(plik: Path) -> int:

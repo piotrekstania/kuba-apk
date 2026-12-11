@@ -164,8 +164,8 @@ def srodowisko(tmp_path, monkeypatch):
     `monkeypatch` powstaje przed tą fixture, więc jego sprzątanie idzie po naszym
     i przez cały czas oczekiwania ścieżki są jeszcze podmienione.
     """
-    from app import (aktualizacja, config, db, generator, main, operaty, opisy, pdf,
-                     raport, szablony, warianty, wyglad)
+    from app import (aktualizacja, config, db, generator, inspektoraty, main, operaty, opisy,
+                     pdf, raport, szablony, warianty, wyglad)
 
     watki_przed = set(threading.enumerate())
 
@@ -186,6 +186,10 @@ def srodowisko(tmp_path, monkeypatch):
     monkeypatch.setattr(db, "DANE", dane_kat)
     monkeypatch.setattr(szablony, "SZABLONY", szablony_kat)
     monkeypatch.setattr(opisy, "SZABLONY", szablony_kat)
+    monkeypatch.setattr(inspektoraty, "SZABLONY", szablony_kat)
+    # odcisk listy „z chwili startu” to stan modułu — z poprzedniego testu byłby odciskiem
+    # cudzego pliku, a zapisany przy pobranej liście zmieniałby, co wygrywa przy starcie
+    monkeypatch.setattr(inspektoraty, "_odcisk_startowy", None)
     monkeypatch.setattr(warianty, "KATALOG", dane_kat / "szablony")
     monkeypatch.setattr(wyglad, "PLIK", dane_kat / "motyw.txt")
     monkeypatch.setattr(operaty, "WYNIKI", wyniki_kat)
@@ -259,13 +263,21 @@ def bez_konwertera(monkeypatch):
             zapis.write(wyjscie)
         return cel
 
+    def wsad(pary, po_kazdym=None):
+        """Jak `pdf.docx_na_pdf_wsad` Wordem: każdy dokument zgłasza zaraz po swojej
+        konwersji (prawdziwy LibreOffice zgłasza je dopiero po przerobieniu kompletu)."""
+        gotowe = []
+        for numer, (zrodlo, cel) in enumerate(pary):
+            gotowe.append(atrapa(zrodlo, cel))
+            if po_kazdym is not None:
+                po_kazdym(numer)
+        return gotowe
+
     monkeypatch.setattr(pdf, "docx_na_pdf", atrapa)
-    monkeypatch.setattr(pdf, "docx_na_pdf_wsad",
-                        lambda pary: [atrapa(z, c) for z, c in pary])
+    monkeypatch.setattr(pdf, "docx_na_pdf_wsad", wsad)
     monkeypatch.setattr(pdf, "dostepny_konwerter", lambda: "libreoffice")
     monkeypatch.setattr(operaty.pdf, "docx_na_pdf", atrapa)
-    monkeypatch.setattr(operaty.pdf, "docx_na_pdf_wsad",
-                        lambda pary: [atrapa(z, c) for z, c in pary])
+    monkeypatch.setattr(operaty.pdf, "docx_na_pdf_wsad", wsad)
     return atrapa
 
 

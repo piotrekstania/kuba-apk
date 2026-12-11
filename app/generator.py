@@ -474,11 +474,20 @@ def dopisz_dokument(szablon: Szablon, kontekst: dict[str, Any], katalog: Path) -
     Kontekst jest gotowy, więc numer operatu, daty i położenie są identyczne jak
     w dokumencie głównym — a `auto_numer` nie sięgnie po kolejny numer z licznika,
     bo widzi, że wartość już jest.
+
+    Pismo poza operatem z tą samą treścią co na dysku **nie** zapisuje się od nowa
+    (`operaty.ta_sama_tresc`): data jego pliku ma mówić, kiedy pismo się zmieniło.
+    Pismo, którego treść się zmienia, najpierw zostawia ocenę PDF-a leżącego pod jego
+    nazwą (`operaty.przypnij_pdf_pisma`) — ten PDF ma jeszcze treść sprzed zmiany.
     """
     dokument = DocxTemplate(szablon.plik)
     dokument.render(sformatuj_pod_znaczniki(dokument, kontekst), autoescape=True)
     wyrownaj_komorki_stanow(dokument.docx)
     plik = katalog / operaty.nazwa_dokumentu(szablon.id)
+    if szablon.poza_operatem:
+        if operaty.ta_sama_tresc(dokument.docx, plik):
+            return plik
+        operaty.przypnij_pdf_pisma(plik)
     operaty.zapisz_dokument(dokument, plik)          # plik bywa w podglądzie — patrz tam
     return plik
 

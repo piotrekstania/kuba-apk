@@ -223,23 +223,43 @@ def test_szablony_nie_polegaja_na_nowych_funkcjach_z_pythona():
     assert set(main.widoki.env.globals) - domyslne == {"POLA_DZIALKI"}
 
 
+# Zmienne kontekstu, których stary proces jeszcze nie podaje: kolor programu, a od
+# wydania z oświadczeniem do PINB także biblioteki gotowych tekstów, rodzaje zamierzeń,
+# stan listy inspektoratów i pisma poza operatem na stronie składania.
+NOWE_W_KONTEKSCIE = ("motyw", "motywy", "biblioteki", "zamierzenia", "inspektoraty_stan",
+                     "osobne", "kopie")
+
+
+def udawaj_stary_proces(monkeypatch) -> None:
+    """Nowe szablony stron z kontekstem, jaki podaje stary proces (pułapka 33)."""
+    prawdziwy = main.widoki.TemplateResponse
+
+    def jak_stary_proces(request, nazwa, kontekst, **reszta):
+        kontekst = {k: v for k, v in kontekst.items() if k not in NOWE_W_KONTEKSCIE}
+        return prawdziwy(request, nazwa, kontekst, **reszta)
+
+    monkeypatch.setattr(main.widoki, "TemplateResponse", jak_stary_proces)
+
+
+def cala_strona(strona: str) -> bool:
+    """Strona przyszła cała (ze stylami i menu), a nie jako goły komunikat awaryjny."""
+    return (strona.lstrip().lower().startswith("<!doctype html>")
+            and "style.css" in strona and "<header>" in strona
+            and "Coś poszło nie tak" not in strona)
+
+
 def test_stary_proces_z_nowymi_szablonami_nie_wywraca_stron(klient, monkeypatch):
     """Ten sam przypadek z drugiej strony: nowe szablony z kontekstem, jaki podaje stary
     proces — bez koloru i bez listy motywów. Każda strona ma przyjść cała (ze stylami
     i menu), a nie jako goły komunikat awaryjny."""
     _dodaj_operat(klient)
-    prawdziwy = main.widoki.TemplateResponse
+    klient.post("/generuj/spis_tresci_wzor", data=FORMULARZ, follow_redirects=False)
+    katalog = db.dokumenty()[0]["katalog"]
 
-    def jak_stary_proces(request, nazwa, kontekst, **reszta):
-        kontekst = {k: v for k, v in kontekst.items() if k not in ("motyw", "motywy")}
-        return prawdziwy(request, nazwa, kontekst, **reszta)
-
-    monkeypatch.setattr(main.widoki, "TemplateResponse", jak_stary_proces)
-    for adres in ("/", "/nowy/spis_tresci_wzor", "/ustawienia", "/pomoc", "/nie-ma-takiej-strony"):
-        strona = klient.get(adres).text
-        assert strona.lstrip().lower().startswith("<!doctype html>"), adres
-        assert "style.css" in strona and "<header>" in strona, adres
-        assert "Coś poszło nie tak" not in strona, adres
+    udawaj_stary_proces(monkeypatch)
+    for adres in ("/", "/nowy/spis_tresci_wzor", "/ustawienia", "/pomoc", "/nie-ma-takiej-strony",
+                  f"/scal/{katalog}"):
+        assert cala_strona(klient.get(adres).text), adres
 
 
 def test_glowne_przyciski_maja_ikony(klient):

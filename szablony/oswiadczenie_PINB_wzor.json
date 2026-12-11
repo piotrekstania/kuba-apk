@@ -1,0 +1,6 @@
+{
+  "nazwa": "Oświadczenie do PINB",
+  "nazwa_dokumentu": "Oświadczenie do PINB",
+  "opis": "Informacja uprawnionego geodety o zgodności usytuowania obiektu z projektem zagospodarowania — pismo do powiatowego inspektoratu nadzoru budowlanego. Powstaje przy geodezyjnej inwentaryzacji powykonawczej, z danych karty „Oświadczenie do PINB”. Nie jest częścią operatu: to osobny plik Worda, a przy „Złóż PDF” osobny PDF o tej samej nazwie.",
+  "poza_operatem": true
+}

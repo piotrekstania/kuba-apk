@@ -103,6 +103,177 @@
 
 </fieldset>
 
+<fieldset id="oswiadczenie">
+  <legend>Oświadczenie do PINB</legend>
+
+{# Stary proces po aktualizacji (pułapka 33) renderuje już ten szablon, ale nie ma ani
+   danych, ani tras tej sekcji — dodanie rodzaju kończyłoby się u niego stroną „nie ma
+   takiej strony”. Wtedy sekcji nie ma, a zamiast niej staje prośba o ponowne uruchomienie. #}
+{% if zamierzenia is not defined and inspektoraty_stan is not defined %}
+<p class="szary">Ustawienia oświadczenia pojawią się po ponownym uruchomieniu programu:
+  zamknij program (czarne okno na pasku zadań) i uruchom go jeszcze raz.</p>
+{% endif %}
+
+{% if zamierzenia is defined %}
+<h3 id="zamierzenia">Rodzaje zamierzeń budowlanych</h3>
+<p class="szary">Gotowe wpisy do pola „Rodzaj zamierzenia budowlanego” w karcie
+  „Oświadczenie do PINB” — wybierasz je z listy zamiast pisać od nowa. Zapisują się
+  w bazie programu, więc przeżywają aktualizację.</p>
+
+<form method="post" action="/ustawienia/zamierzenia">
+  <div class="siatka">
+    <div class="pole pelna">
+      <label for="tekst-zamierzenia">Rodzaj zamierzenia</label>
+      <input id="tekst-zamierzenia" name="tekst" required
+             placeholder="np. Budynek gospodarczy">
+    </div>
+  </div>
+  <div class="pasek">
+    <button class="glowny" type="submit">Dodaj rodzaj</button>
+  </div>
+</form>
+
+{% if zamierzenia %}
+<table class="lista">
+  <tr><th>Rodzaj zamierzenia</th><th></th></tr>
+  {% for pozycja in zamierzenia %}
+  <tr>
+    <td>{{ pozycja.tekst }}</td>
+    <td class="akcje">
+      <form method="post" action="/ustawienia/zamierzenia/usun"
+            data-pytanie="Usunąć „{{ pozycja.tekst }}” z listy? Gotowe operaty zostaną bez zmian."
+            onsubmit="return confirm(this.dataset.pytanie)">
+        <input type="hidden" name="zamierzenie" value="{{ pozycja.id }}">
+        <button class="niebezpieczny" type="submit">Usuń</button>
+      </form>
+    </td>
+  </tr>
+  {% endfor %}
+</table>
+{% else %}
+<p class="szary">Lista jest pusta — rodzaj wpiszesz wtedy w formularzu ręcznie.</p>
+{% endif %}
+{% endif %}
+
+{# Stary proces po aktualizacji (pułapka 33) renderuje już ten szablon, ale nie zna
+   listy inspektoratów — wtedy sekcji po prostu nie ma, zamiast wywracać stronę. #}
+{% if inspektoraty_stan is defined %}
+<h3 id="inspektoraty">Inspektoraty nadzoru budowlanego</h3>
+<p class="szary">Lista adresatów do pola „Adresat” w oświadczeniu: wszystkie powiatowe
+  inspektoraty nadzoru budowlanego w Polsce, pogrupowane województwami. W formularzu
+  program sam podpowiada inspektorat właściwy dla powiatu działki. Lista jest zapisana
+  w programie, więc <strong>działa też bez internetu</strong>, a nowa wersja programu
+  przywozi świeższą sama. Który inspektorat zajmuje się którym powiatem, mówi słownik
+  Głównego Urzędu Nadzoru Budowlanego, a adresy pochodzą z Katalogu Podmiotów Publicznych
+  na dane.gov.pl, odświeżanego co miesiąc. Pobranie listy od razu to plik ok. 47 MB —
+  przy słabym łączu potrwa kilka minut, a lista zmieni się dopiero po pobraniu całości.</p>
+
+<table class="lista">
+  <tr><th class="waski">Inspektoratów na liście</th>
+      <td>
+        {% if inspektoraty_stan.inspektoratow %}
+          {{ inspektoraty_stan.inspektoratow }}
+          <span class="szary">— adresy z Katalogu na dzień {{ inspektoraty_stan.stan_na }},
+            {% if inspektoraty_stan.skad == 'internet' -%}
+              pobrane {{ inspektoraty_stan.zapisano.replace('T', ' ') }}
+            {%- else -%}
+              lista dostarczona z programem
+            {%- endif %}</span>
+          {% if inspektoraty_stan.bez_adresu %}
+          <br><span class="szary">W tym {{ inspektoraty_stan.bez_adresu }} bez adresu — przy
+            nich adres trzeba dopisać w formularzu ręcznie.</span>
+          {% endif %}
+        {% else %}
+          <span class="gwiazdka">lista jest pusta</span>
+          <span class="szary">— kliknij „Pobierz aktualną listę”, potrzebny jest internet</span>
+        {% endif %}
+      </td></tr>
+</table>
+
+<div id="pinb-panel">
+  <div class="pasek">
+    <button class="glowny" id="start-pinb" type="button">Pobierz aktualną listę z internetu</button>
+    <button class="niebezpieczny" id="stop-pinb" type="button" hidden>Przerwij</button>
+  </div>
+  <progress id="pinb-pasek" value="0" max="100" hidden></progress>
+  <p id="pinb-opis" class="podpowiedz"></p>
+</div>
+
+<script>
+// Pobieranie listy inspektoratów idzie w tle (plik ma 47 MB) — tak jak obręby niżej:
+// przycisk tylko je startuje, a stan odpytujemy co sekundę. Okno można zamknąć.
+(() => {
+  const pasek = document.getElementById('pinb-pasek');
+  const opis = document.getElementById('pinb-opis');
+  const start = document.getElementById('start-pinb');
+  const stop = document.getElementById('stop-pinb');
+  let odpytywanie = null;
+  // megabajty dziesiętne — tak jak „ok. 47 MB” w opisie wyżej
+  const mb = bajty => (bajty / 1e6).toFixed(1).replace('.', ',');
+
+  function pokaz(p) {
+    start.disabled = p.trwa;
+    stop.hidden = !p.trwa;
+    pasek.hidden = !p.trwa;
+    if (p.trwa) {
+      if (p.wszystkich) {
+        pasek.max = p.wszystkich;
+        pasek.value = p.pobrano;
+        opis.textContent = `${p.etap} ${mb(p.pobrano)} z ${mb(p.wszystkich)} MB`;
+      } else {
+        pasek.removeAttribute('value');            // pasek „w toku”, bez procentów
+        opis.textContent = p.etap;
+      }
+    } else if (p.blad) {
+      opis.textContent = p.blad;
+    } else if (p.przerwane) {
+      opis.textContent = 'Przerwano — lista została bez zmian.';
+    } else if (p.komunikat) {
+      opis.textContent = p.komunikat;
+    }
+  }
+
+  async function odpytaj() {
+    let p;
+    try {
+      p = await (await fetch('/inspektoraty/postep')).json();
+    } catch (blad) {
+      return null;                                  // program zamknięty w trakcie — nic
+    }
+    pokaz(p);
+    if (!p.trwa && odpytywanie) {
+      clearInterval(odpytywanie);
+      odpytywanie = null;
+      if (p.komunikat) setTimeout(() => location.reload(), 1500);   // nowa liczba w tabelce
+    }
+    return p;
+  }
+
+  function pilnuj() {
+    if (!odpytywanie) odpytywanie = setInterval(odpytaj, 1000);
+  }
+
+  start.addEventListener('click', async () => {
+    start.disabled = true;
+    opis.textContent = 'Startuję…';
+    await fetch('/inspektoraty/aktualizuj', {method: 'POST'});
+    pilnuj();
+    odpytaj();
+  });
+  stop.addEventListener('click', async () => {
+    stop.disabled = true;
+    await fetch('/inspektoraty/przerwij', {method: 'POST'});
+    stop.disabled = false;
+  });
+
+  // pobieranie mogło ruszyć przed odświeżeniem strony — wtedy od razu pokaż postęp
+  odpytaj().then(p => { if (p && p.trwa) pilnuj(); });
+})();
+</script>
+{% endif %}
+
+</fieldset>
+
 <fieldset id="formatki">
   <legend>Własne formatki</legend>
 

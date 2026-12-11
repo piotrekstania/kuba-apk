@@ -160,22 +160,74 @@
              bez ruszania programu. Wklejenie tylko wypełnia pole: dalej brat pisze
              ręcznie, bo każdy operat i tak różni się szczegółami. #}
           {% if pole.biblioteka %}
+          {# Bibliotek jest kilka: opisy sprawozdania, rodzaje zamierzeń, inspektoraty
+             nadzoru budowlanego. Pozycje (nazwa, tekst, grupa, powiaty) daje trasa
+             w `biblioteki`. Stary proces po aktualizacji (pułapka 33) zna tylko
+             `opisy_biblioteki` — wtedy opisy sprawozdania działają jak dotąd, a reszta
+             pokazuje zwykły komunikat zamiast wywracać stronę. #}
+          {% if biblioteki is defined %}
+            {% set pozycje = biblioteki.get(pole.biblioteka) or [] %}
+          {% elif pole.biblioteka == 'sprawozdanie' and opisy_biblioteki %}
+            {% set pozycje = [] %}
+            {% for opis in opisy_biblioteki %}
+              {% set _ = pozycje.append({'nazwa': opis.nazwa, 'tekst': opis.opis}) %}
+            {% endfor %}
+          {% else %}
+            {% set pozycje = [] %}
+          {% endif %}
           <div class="biblioteka">
-            {% if opisy_biblioteki %}
-            <select id="b_{{ pole.klucz }}" aria-label="Gotowe opisy">
-              {% for pozycja in opisy_biblioteki %}
-              <option value="{{ pozycja.opis }}">{{ pozycja.nazwa }}</option>
+            {% if pozycje %}
+            {% set ns = namespace(grupa='') %}
+            <select id="b_{{ pole.klucz }}" aria-label="Gotowe teksty: {{ pole.etykieta }}"
+                    data-biblioteka="{{ pole.biblioteka }}">
+              {% for pozycja in pozycje %}
+              {% if pozycja.grupa and pozycja.grupa != ns.grupa %}
+              {% if ns.grupa %}</optgroup>{% endif %}
+              <optgroup label="{{ pozycja.grupa }}">
+              {% set ns.grupa = pozycja.grupa %}
+              {% endif %}
+              <option value="{{ pozycja.tekst }}"
+                      {%- if pozycja.powiaty %} data-powiaty="{{ pozycja.powiaty }}"{% endif %}>{{ pozycja.nazwa }}</option>
               {% endfor %}
+              {% if ns.grupa %}</optgroup>{% endif %}
             </select>
             {# „Załaduj” jest tu jedyną rzeczą do kliknięcia i robi konkretną robotę —
-               wstawia gotowy opis do pola. Szary gubił się obok listy. #}
+               wstawia gotowy tekst do pola. Szary gubił się obok listy. #}
             <button type="button" class="glowny" data-wklej="p_{{ pole.klucz }}"
                     data-zrodlo="b_{{ pole.klucz }}">Załaduj</button>
+            {% elif biblioteki is not defined and pole.biblioteka == 'pinb' %}
+            {# Stary proces nie zna też samego pisma: zapisze dane karty (sprawdzone na
+               kodzie wydania 114), ale oświadczenia nie zrobi — „wpisz ręcznie” sugerowało,
+               że wystarczy wpisać adres, a pismo i tak by nie powstało. #}
+            <span class="podpowiedz">Lista inspektoratów i samo pismo zaczną działać
+              po ponownym uruchomieniu programu — zamknij czarne okno programu i uruchom go
+              jeszcze raz. To, co wpiszesz teraz, zostanie zapisane, a pismo powstanie przy
+              najbliższym „Popraw” i „Zapisz”.</span>
+            {% elif biblioteki is not defined and pole.biblioteka != 'sprawozdanie' %}
+            {# stary proces: lista jest, tylko ten proces jej nie zna — „pobierz
+               w Ustawieniach” odsyłałoby do sekcji, której u niego nie ma #}
+            <span class="podpowiedz">Gotowe wpisy pojawią się po ponownym uruchomieniu
+              programu. Do tego czasu wpisz ręcznie.</span>
+            {% elif pole.biblioteka == 'pinb' %}
+            <span class="podpowiedz">Lista inspektoratów nie jest jeszcze pobrana — pobierzesz ją
+              w <a href="/ustawienia#inspektoraty">Ustawieniach</a> (trzeba internetu). Do tego czasu
+              wpisz adres ręcznie.</span>
+            {% elif pole.biblioteka == 'zamierzenia' %}
+            <span class="podpowiedz">Nie masz jeszcze gotowych rodzajów —
+              dodasz je w <a href="/ustawienia#zamierzenia">Ustawieniach</a>.</span>
             {% else %}
             <span class="podpowiedz">Nie masz jeszcze gotowych opisów —
               dodasz je w <a href="/ustawienia#opisy">Ustawieniach</a>.</span>
             {% endif %}
           </div>
+          {% if pozycje | selectattr('powiaty') | list %}
+          {# Adresat inny niż urząd powiatu działki zostaje — mógł być wybrany świadomie.
+             Ale tak samo zostaje adres z listy, który od tamtej pory się zmienił, a tego
+             okiem nie widać; zdanie pokazuje skrypt adresata niżej. #}
+          <p class="podpowiedz" id="n_{{ pole.klucz }}" hidden>W polu jest inny adresat niż
+            ten, który lista podaje dla powiatu działki: <strong data-nazwa></strong>.
+            Jeśli to on ma dostać pismo, wybierz go na liście i kliknij „Załaduj”.</p>
+          {% endif %}
           {% endif %}
           {% if pole.formatowanie %}
           {# Edytor zamiast zwykłego pola: brat pisał te opisy w Wordzie i chce zachować
@@ -195,10 +247,20 @@
           <input type="hidden" id="p_{{ pole.klucz }}" name="pole__{{ pole.klucz }}"
                  value="{{ wartosc }}">
           {% else %}
-          <textarea id="p_{{ pole.klucz }}" name="pole__{{ pole.klucz }}" rows="5">{{ wartosc }}</textarea>
+          <textarea id="p_{{ pole.klucz }}" name="pole__{{ pole.klucz }}" rows="{{ pole.wiersze or 5 }}">{{ wartosc }}</textarea>
           {% endif %}
           {% if pole.podpowiedz %}<p class="podpowiedz">{{ pole.podpowiedz }}</p>{% endif %}
         </div>
+        {% if pole.biblioteka and pozycje | selectattr('powiaty') | list %}
+        {# Co skrypt adresata sam wstawił do pola i co nadal w nim stoi. Poza kartą, bo
+           wyszarzonej karty przeglądarka nie wysyła, a właśnie wtedy serwer musi wiedzieć,
+           czy pole pokazuje jeszcze zapisany adres, czy już podpowiedź nowego powiatu
+           (`main._dane_wylaczonych`). Po błędzie wraca z wysyłki (`data-znane`), żeby
+           skrypt nie zgadywał drugi raz. `is defined` — pułapka 33. #}
+        {% set znane = wstawione is defined and wstawione and pole.klucz in wstawione %}
+        <input type="hidden" id="w_{{ pole.klucz }}" name="wstawione__{{ pole.klucz }}"
+               value="{{ wstawione[pole.klucz] if znane else '' }}"{{ ' data-znane' if znane }}>
+        {% endif %}
 
         {% elif pole.typ == 'sekcje' %}
         {# Powtarzany **komplet pól**, nie wiersz tabeli. Wykaz zmian danych budynku to
@@ -415,6 +477,7 @@
             <option value="{{ wartosc }}" selected>{{ wartosc }}</option>
             {% endif %}
           </select>
+          {% if pole.podpowiedz %}<p class="podpowiedz">{{ pole.podpowiedz }}</p>{% endif %}
         </div>
 
         {% elif pole.typ == 'dokumenty' %}
@@ -458,6 +521,27 @@
               </label>
             </li>
             {% endfor %}
+          </ul>
+          {% if pole.podpowiedz %}<p class="podpowiedz">{{ pole.podpowiedz }}</p>{% endif %}
+        </div>
+
+        {% elif pole.typ == 'radio' %}
+        {# Jedna z kilku możliwości, wszystkie widać od razu (w oświadczeniu do PINB:
+           „zgodnie” / „niezgodnie”). Zaznaczona jest zawsze któraś — zapisana, a bez niej
+           `domyslnie` albo pierwsza — więc pole nie przychodzi puste i dokument nie musi
+           zgadywać. Wartość spoza dzisiejszej listy zostaje, jak w liście wyboru. #}
+        {% set wybrana = wartosc if wartosc else (pole.domyslnie or (pole.opcje[0] if pole.opcje else '')) %}
+        <div class="pole {{ pole.szerokosc }}"{{ zaleznosc | safe }}>
+          <label id="r_{{ pole.klucz }}">{{ pole.etykieta }}</label>
+          <ul class="lista-wyboru" role="radiogroup" aria-labelledby="r_{{ pole.klucz }}">
+            {% for opcja in pole.opcje %}
+            <li><label><input type="radio" name="pole__{{ pole.klucz }}" value="{{ opcja }}"
+                              {{ 'checked' if opcja == wybrana }}> {{ opcja }}</label></li>
+            {% endfor %}
+            {% if wybrana and wybrana not in pole.opcje %}
+            <li><label><input type="radio" name="pole__{{ pole.klucz }}" value="{{ wybrana }}" checked>
+              {{ wybrana }}</label></li>
+            {% endif %}
           </ul>
           {% if pole.podpowiedz %}<p class="podpowiedz">{{ pole.podpowiedz }}</p>{% endif %}
         </div>
@@ -599,19 +683,30 @@ document.querySelectorAll('.tabela').forEach(blok => {
 // Zależności bywają łańcuchowe (sprawozdanie -> opis przebiegu -> bazy danych),
 // więc po każdej zmianie przeliczamy wszystkie po kolei, w kolejności z formularza.
 // Wyłączony przełącznik traktujemy jak odznaczony, choćby miał jeszcze ptaszka.
+// Przełącznikiem bywa też lista wyboru: rodzaj pracy „Geodezyjna inwentaryzacja
+// powykonawcza…” włącza kartę oświadczenia do PINB. Zapis „klucz:wartość” dzielimy na
+// **pierwszym** dwukropku — wartość listy może sama go zawierać. Serwer rozstrzyga
+// dokładnie to samo w `main._pole_aktywne` — zmieniając jedno, zmień drugie.
 function przelacznikZaleznosci(zapis) {
-  const [klucz, wartosc] = zapis.split(':');
+  const i = zapis.indexOf(':');
+  const klucz = i < 0 ? zapis : zapis.slice(0, i);
+  const wartosc = i < 0 ? '' : zapis.slice(i + 1);
+  const lista = document.querySelector(`select[name="pole__${klucz}"]`);
+  if (lista) {
+    return {element: lista, zaznaczony: () => (wartosc ? lista.value === wartosc : lista.value !== '')};
+  }
   const wybor = wartosc
     ? `input[type=checkbox][name="pole__${klucz}"][value="${CSS.escape(wartosc)}"]`
     : `input[type=checkbox][name="pole__${klucz}"]`;
-  return document.querySelector(wybor);
+  const pole = document.querySelector(wybor);
+  return pole && {element: pole, zaznaczony: () => pole.checked};
 }
 
 function odswiezZaleznosci() {
   document.querySelectorAll('[data-aktywne-gdy]').forEach(pole => {
     const przelacznik = przelacznikZaleznosci(pole.dataset.aktywneGdy);
     if (!przelacznik) return;
-    const aktywne = przelacznik.checked && !przelacznik.disabled;
+    const aktywne = przelacznik.zaznaczony() && !przelacznik.element.disabled;
     pole.classList.toggle('nieaktywne', !aktywne);
     // `button` też: w wyszarzonej sekcji przycisk „Załaduj” byłby jedyną rzeczą,
     // która jeszcze działa — wklejałby gotowy opis do pola, którego przeglądarka
@@ -882,9 +977,15 @@ document.querySelectorAll('[data-wklej]').forEach(przycisk => {
     // przy polu z formatowaniem pisze się do edytora, a ukryte pole dostaje kopię
     const edytor = document.querySelector(`.tresc[data-pole="${cel.id}"]`);
     const nazwa = zrodlo.options[zrodlo.selectedIndex].textContent.trim();
-    const cokolwiek = edytor ? edytor.textContent.trim() : cel.value.trim();
-    if (cokolwiek &&
-        !confirm(`To, co jest w polu, zostanie zastąpione opisem „${nazwa}”.`)) return;
+    // Nie pytamy, gdy w polu jest już dokładnie ta pozycja (rodzaj zamierzenia wstawiony
+    // na start). W edytorze z formatowaniem „dokładnie” obejmuje pogrubienia: porównanie
+    // samego tekstu zdejmowało bez pytania słowo pogrubione przez brata po wstawieniu.
+    const pusto = edytor ? !edytor.textContent.trim() : !cel.value.trim();
+    const tosamo = edytor
+      ? edytor.innerHTML === new DOMParser().parseFromString(zrodlo.value, 'text/html').body.innerHTML
+      : cel.value.trim() === zrodlo.value.trim();
+    if (!pusto && !tosamo &&
+        !confirm(`To, co jest w polu, zostanie zastąpione pozycją „${nazwa}”.`)) return;
     if (edytor) {
       edytor.innerHTML = zrodlo.value;      // treść jest już oczyszczona przez serwer
       cel.value = edytor.innerHTML;
@@ -894,6 +995,84 @@ document.querySelectorAll('[data-wklej]').forEach(przycisk => {
       cel.focus();
     }
   });
+});
+
+// --- adresat oświadczenia do PINB: inspektorat z powiatu działki ---------------
+// Pozycje listy inspektoratów niosą kody TERYT powiatów, którymi każdy się zajmuje
+// (`data-powiaty`). Gdy w „Położeniu” jest powiat, na liście staje właściwy inspektorat,
+// a **puste** pole adresata wypełnia się samo. Wpisanego albo poprawionego ręcznie nie
+// ruszamy — także po zmianie powiatu; nadpisujemy tylko to, co wstawiliśmy sami.
+// Przy „Popraw” powiat jest już w `data-powiat` bloku TERYT, zanim listy się dociągną.
+// Adresat zapisany przy operacie, który jest dokładnie inspektoratem tego powiatu, to
+// też „nasz” wpis — inaczej po „Popraw” albo „Powiel” zmiana powiatu zostawiała stary
+// urząd w piśmie, a nowy tylko na liście obok. Inny urząd z listy wybrany świadomie zostaje.
+// To, co skrypt wstawił i co nadal stoi w polu, ląduje w ukrytym `w_…` spoza karty —
+// z niego serwer wie, co pokazywała wyszarzona karta, której przeglądarka nie wysyła.
+// Puste pole to `[puste]`, różne od każdego adresu (`main._dane_wylaczonych`): pusty
+// napis znaczy „nic nie wiadomo” i serwer brał adresata z historii — także zdjętego przy
+// zapisie, który skończył się błędem.
+document.querySelectorAll('select[data-biblioteka]').forEach(lista => {
+  if (!lista.querySelector('option[data-powiaty]')) return;
+  const cel = document.getElementById(lista.id.replace(/^b_/, 'p_'));
+  const teryt = document.querySelector('.teryt');
+  const powiaty = teryt && teryt.querySelector('select[data-poziom="powiat"]');
+  if (!cel || !powiaty) return;
+  const ukryte = document.getElementById(lista.id.replace(/^b_/, 'w_'));
+  const uwaga = document.getElementById(lista.id.replace(/^b_/, 'n_'));
+  const zaladuj = lista.closest('.biblioteka').querySelector('button[data-wklej]');
+  // porównanie po samym tekście: końce linii i spacje na brzegach to nie inny adres
+  const tekst = w => (w || '').replace(/\r\n/g, '\n').trim();
+  const opcjaPowiatu = kod => kod && [...lista.options].find(
+    o => (o.dataset.powiaty || '').split(',').includes(kod));
+  let wstawione;
+  if (ukryte && 'znane' in ukryte.dataset) {
+    // Formularz po błędzie: co skrypt wstawił, wiadomo z wysyłki. Zgadywanie niżej brało
+    // urząd wybrany świadomie („Załaduj”) za podpowiedź, gdy formularz wracał bez powiatu,
+    // i podmieniało go przy pierwszym wyborze powiatu.
+    wstawione = ukryte.value && tekst(cel.value) === tekst(ukryte.value) ? cel.value : null;
+  } else {
+    const poczatkowa = opcjaPowiatu(teryt.dataset.powiat || '');
+    // Bez powiatu (operat zapisany bez położenia) nie wiadomo, dla którego powiatu urząd
+    // był podpowiedzią — adresat równy pozycji z listy idzie wtedy za powiatem, który brat
+    // wybierze. Wpisany ręcznie zostaje.
+    const zListy = !teryt.dataset.powiat && cel.value
+      && [...lista.options].some(o => o.value === cel.value);
+    wstawione = (poczatkowa && cel.value === poczatkowa.value) || zListy ? cel.value : null;
+  }
+  let biezaca = null;                    // pozycja listy dla obecnego powiatu działki
+  function zapamietaj() {
+    if (ukryte) {
+      ukryte.value = !cel.value.trim() ? '[puste]'
+        : wstawione !== null && cel.value === wstawione ? cel.value : '';
+    }
+    if (!uwaga) return;
+    const inny = biezaca && cel.value.trim() && tekst(cel.value) !== tekst(biezaca.value);
+    uwaga.hidden = !inny;
+    if (inny) uwaga.querySelector('[data-nazwa]').textContent = biezaca.textContent.trim();
+  }
+  function dobierz(kod) {
+    biezaca = opcjaPowiatu(kod) || null;
+    if (biezaca) {
+      lista.value = biezaca.value;
+      if (!cel.value.trim() || cel.value === wstawione) {
+        cel.value = biezaca.value;
+        wstawione = biezaca.value;
+      }
+    }
+    zapamietaj();
+  }
+  // Przy zmianie liczy się wyłącznie wybrany powiat: „— wybierz —” to brak powiatu,
+  // a nie powiat zapisany przy operacie (dotąd wracał wtedy urząd zapisanego powiatu).
+  // `data-powiat` jest tylko na start, zanim listy TERYT-u się dociągną.
+  powiaty.addEventListener('change', () => dobierz(powiaty.value));
+  // Zmiana województwa czyści listę powiatów bez zdarzenia `change` (`wyczysc` w skrypcie
+  // TERYT-u) — a zdanie pod listą podawało dalej urząd dawnego powiatu jako właściwy.
+  const wojewodztwa = teryt.querySelector('select[data-poziom="wojewodztwo"]');
+  if (wojewodztwa) wojewodztwa.addEventListener('change', () => dobierz(''));
+  cel.addEventListener('input', zapamietaj);
+  // „Załaduj” ma własny skrypt (wyżej), który pisze do pola bez zdarzenia `input`
+  if (zaladuj) zaladuj.addEventListener('click', zapamietaj);
+  dobierz(powiaty.value || teryt.dataset.powiat || '');
 });
 
 // --- powtarzalne sekcje (np. wykazy zmian danych budynku) -------------------

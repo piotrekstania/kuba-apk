@@ -24,6 +24,67 @@
 </div>
 {% endif %}
 
+{# Pisma poza operatem (oświadczenie do PINB): leżą w tym samym katalogu, ale nie są
+   kafelkami i nie wchodzą do złożonego PDF-a — „Złóż PDF” robi z nich osobne PDF-y.
+   `kopie` to PDF-y pisma bez pliku Worda obok albo trzymane przez brata (podpisana
+   kopia, skan) — też nie kafelki; `programu` = to PDF, który zrobił program.
+   `osobne` i `kopie` mogą nie istnieć, gdy szablon czyta stary proces po aktualizacji,
+   a pola pisma — gdy proces jest z poprzedniej wersji tej funkcji (pułapka 33). #}
+{% set lista_osobnych = osobne if osobne is defined else [] %}
+{% set lista_kopii = kopie if kopie is defined else [] %}
+{% if lista_osobnych or lista_kopii %}
+<div class="osobne">
+  {% if lista_osobnych %}
+  <p><strong>Poza operatem:</strong> te pisma powstają z danych operatu, ale nie wchodzą do
+    złożonego PDF-a. „Złóż PDF” robi z każdego osobny PDF o tej samej nazwie co plik Worda.</p>
+  {% else %}
+  <p><strong>Poza operatem:</strong> te PDF-y pism nie wchodzą do złożonego PDF-a.</p>
+  {% endif %}
+  <ul>
+    {% for dokument in lista_osobnych %}
+    <li>{{ dokument.nazwa }} — <code>{{ dokument.pdf }}</code>
+      {% if dokument.pdf_jest and dokument.pdf_nieczytelny is defined and dokument.pdf_nieczytelny %}
+      <span class="szary">— nie da się go teraz przeczytać: jest pewnie otwarty w czytniku PDF
+        albo w innym programie. Zamknij go i odśwież tę stronę</span>
+      {% elif dokument.pdf_aktualny %}
+      <a class="wtorny" href="/scal/{{ katalog | urlencode }}/osobny/{{ dokument.pdf | urlencode }}"
+         target="_blank">{{ ikona('otworz') }}Otwórz PDF</a>
+      {% elif dokument.pdf_jest and dokument.pdf_cudzy is defined and dokument.pdf_cudzy %}
+      <span class="szary">— pod tą nazwą leży Twój plik (np. podpisana kopia albo skan),
+        sprzed ostatniej poprawki pisma; program go nie nadpisze. Zmień mu nazwę, np. na
+        <code>{{ dokument.rada if dokument.rada is defined else dokument.pdf[:-4] ~ '_podpisane.pdf' }}</code>,
+        a „Złóż PDF” zrobi nowy PDF pisma</span>
+      {% elif dokument.pdf_jest %}
+      <span class="szary">— PDF sprzed ostatniej poprawki; nowy powstanie przy „Złóż PDF”</span>
+      {% else %}
+      <span class="szary">— powstanie przy „Złóż PDF”</span>
+      {% endif %}
+    </li>
+    {% endfor %}
+    {% for kopia in lista_kopii %}
+    {% if kopia.nieczytelna is defined and kopia.nieczytelna %}
+    <li>PDF pisma — <code>{{ kopia.nazwa }}</code>
+      <span class="szary">— nie da się go teraz przeczytać: jest pewnie otwarty w czytniku PDF
+        albo w innym programie. Zamknij go i odśwież tę stronę; nie wchodzi do operatu</span>
+    </li>
+    {% elif kopia.programu %}
+    <li>PDF pisma zrobiony przez program — <code>{{ kopia.nazwa }}</code>
+      <a class="wtorny" href="/scal/{{ katalog | urlencode }}/osobny/{{ kopia.nazwa | urlencode }}"
+         target="_blank">{{ ikona('otworz') }}Otwórz</a>
+      <span class="szary">— pliku Worda tego pisma już nie ma; nie wchodzi do operatu</span>
+    </li>
+    {% else %}
+    <li>Twoja kopia pisma — <code>{{ kopia.nazwa }}</code>
+      <a class="wtorny" href="/scal/{{ katalog | urlencode }}/osobny/{{ kopia.nazwa | urlencode }}"
+         target="_blank">{{ ikona('otworz') }}Otwórz</a>
+      <span class="szary">— nie wchodzi do operatu, program jej nie zmienia</span>
+    </li>
+    {% endif %}
+    {% endfor %}
+  </ul>
+</div>
+{% endif %}
+
 {% if pozycje %}
 <p>Przeciągnij kafelki myszą, żeby ustawić kolejność. Plik, który przyszedł bokiem,
   obróć strzałkami — obrót zapisze się w gotowym PDF-ie. Kafelek wyłączony krzyżykiem
