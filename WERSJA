@@ -1,16 +1,14 @@
-2026.09.23-114
+2026.12.11-115
 Zmiany:
-- zmiana numeru operatu przy „Popraw” przenosi cały katalog pod nowy numer — razem z mapami, skanami i ułożeniem kafelków; dotąd powstawał drugi katalog obok
-- nowy operat dostaje numer o jeden wyższy niż najwyższy, jaki program zna — także wpisany z ręki i z operatów w archiwum; nie wejdzie już do katalogu innego operatu
-- numer wpisany z ręki dużo wyżej niż kolejny wolny (np. „0122” zamiast „012”) — program pyta, zanim zapisze
-- po zmianie numeru roboty stary złożony PDF znika, a program przypomina, żeby złożyć operat jeszcze raz
-- aktualizacja jest cała albo wcale: gdy któryś plik programu jest otwarty w Wordzie, program startuje po staremu i nic się nie psuje, a aktualizacja dojdzie przy następnym uruchomieniu
-- brak internetu przy doinstalowywaniu bibliotek nie zatrzymuje już startu programu
-- dane dokumentu odznaczonego w spisie treści (np. wykazu budynku) nie giną przy „Popraw” — wracają po ponownym zaznaczeniu
-- lista wyboru nie gubi zapisanej wartości, której nie ma już na liście
-- Word, który stanął na niewidocznym oknie, program zamyka po 3 minutach i mówi, co zrobić; reszta programu w tym czasie działa, a Twojego Worda nie rusza
-- „Zapisz” zaraz po poprzednim zapisie nie każe już zamykać Worda, gdy dokument trzymał podgląd robiony przez sam program — chwilę poczeka
-- przyciski nie migają ostrymi rogami przy najechaniu myszą
+- „Otwórz PDF” zawsze pokazuje najnowszy PDF — wcześniej przeglądarka potrafiła pokazać z pamięci poprzednią wersję
+- „Złóż PDF” i „Popraw” zrobione naraz w dwóch kartach nie cofają sobie nawzajem zapisanych danych i nie kasują złożonego operatu
+- po komunikacie „Uzupełnij wymagane pola” wyszarzone karty formularza mają z powrotem wartości startowe
+- „Załaduj” w polu z pogrubieniami pyta, zanim zdejmie formatowanie dodane ręcznie
 
 Nowości:
-- gdy aktualizację wstrzyma plik otwarty w Wordzie, na liście operatów pojawi się czerwony pasek z nazwą tego pliku (zadziała od następnej aktualizacji)
+- karta „Oświadczenie do PINB” na dole formularza — włącza się przy rodzaju pracy „Geodezyjna inwentaryzacja powykonawcza obiektów budowlanych”: data zgłoszenia, adresat, rodzaj zamierzenia budowlanego, decyzja (sygnatura, data, kto wydał) oraz „zgodnie / niezgodnie”
+- oświadczenie powstaje jako osobny plik Worda w katalogu operatu, w tym samym stroju co reszta dokumentów; „Złóż PDF” robi z niego osobny PDF o tej samej nazwie, który nie wchodzi do operatu
+- swojego PDF-a oświadczenia (zapisanego z Worda, podpisanego w czytniku, skanu podpisanego wydruku) program nie nadpisze ani nie usunie; gdy pismo się zmieni, powie, że ten PDF jest sprzed poprawki, i poprosi o zmianę nazwy, np. na oswiadczenie_PINB_podpisane.pdf — PDF-y o nazwie zaczynającej się od oswiadczenie_PINB nie wchodzą do operatu
+- adresata wybierasz z listy wszystkich powiatowych inspektoratów nadzoru budowlanego — lista jest w programie i działa bez internetu, a program sam podpowiada inspektorat dla powiatu działki
+- w Ustawieniach można przygotować gotowe rodzaje zamierzeń budowlanych (na start „Budynek mieszkalny jednorodzinny”) i odświeżyć listę inspektoratów z internetu
+- w „Położeniu” doszły pola: ulica, nr budynku i nr lokalu

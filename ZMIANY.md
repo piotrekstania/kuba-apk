@@ -3,6 +3,22 @@
 Co doszło w kolejnych wersjach programu. Ten sam opis pokazuje się raz, na stronie
 głównej, zaraz po tym jak program sam się zaktualizuje.
 
+## 2026.12.11-115 — 2026-12-11
+
+Zmiany:
+- „Otwórz PDF” zawsze pokazuje najnowszy PDF — wcześniej przeglądarka potrafiła pokazać z pamięci poprzednią wersję
+- „Złóż PDF” i „Popraw” zrobione naraz w dwóch kartach nie cofają sobie nawzajem zapisanych danych i nie kasują złożonego operatu
+- po komunikacie „Uzupełnij wymagane pola” wyszarzone karty formularza mają z powrotem wartości startowe
+- „Załaduj” w polu z pogrubieniami pyta, zanim zdejmie formatowanie dodane ręcznie
+
+Nowości:
+- karta „Oświadczenie do PINB” na dole formularza — włącza się przy rodzaju pracy „Geodezyjna inwentaryzacja powykonawcza obiektów budowlanych”: data zgłoszenia, adresat, rodzaj zamierzenia budowlanego, decyzja (sygnatura, data, kto wydał) oraz „zgodnie / niezgodnie”
+- oświadczenie powstaje jako osobny plik Worda w katalogu operatu, w tym samym stroju co reszta dokumentów; „Złóż PDF” robi z niego osobny PDF o tej samej nazwie, który nie wchodzi do operatu
+- swojego PDF-a oświadczenia (zapisanego z Worda, podpisanego w czytniku, skanu podpisanego wydruku) program nie nadpisze ani nie usunie; gdy pismo się zmieni, powie, że ten PDF jest sprzed poprawki, i poprosi o zmianę nazwy, np. na oswiadczenie_PINB_podpisane.pdf — PDF-y o nazwie zaczynającej się od oswiadczenie_PINB nie wchodzą do operatu
+- adresata wybierasz z listy wszystkich powiatowych inspektoratów nadzoru budowlanego — lista jest w programie i działa bez internetu, a program sam podpowiada inspektorat dla powiatu działki
+- w Ustawieniach można przygotować gotowe rodzaje zamierzeń budowlanych (na start „Budynek mieszkalny jednorodzinny”) i odświeżyć listę inspektoratów z internetu
+- w „Położeniu” doszły pola: ulica, nr budynku i nr lokalu
+
 ## 2026.09.23-114 — 2026-09-23
 
 Zmiany:
